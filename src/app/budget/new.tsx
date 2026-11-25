@@ -1,23 +1,39 @@
 import { MaterialCommunityIcons } from '@expo/vector-icons';
-import { router, usePathname } from 'expo-router';
-import { useState } from 'react';
+import { router, useFocusEffect, useLocalSearchParams, usePathname } from 'expo-router';
+import { useCallback, useEffect, useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { C } from '@/constants/theme';
-import { listBudgets, saveBudget } from '@/database';
+import { Category, listBudgets, listCategories, saveBudget } from '@/database';
 import { AppHeader, BottomBar, ui } from '@/components/finance-ui';
+import { useCurrency } from '@/services/currency-context';
 
-const categories = ['Comida', 'Transporte', 'Salud', 'Ocio', 'Hogar', 'Otros'];
 const currentMonth = () => {
   const date = new Date();
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
 };
 
 export default function BudgetForm() {
+  const params = useLocalSearchParams<{ id?: string }>();
   const pathname = usePathname();
+  const { currency, toBaseMinor, fromBaseMajor, minorUnits } = useCurrency();
   const [category, setCategory] = useState('Comida');
+  const [categories, setCategories] = useState<Category[]>([]);
   const [limit, setLimit] = useState('');
   const [month, setMonth] = useState(currentMonth());
+
+  useFocusEffect(useCallback(() => { listCategories('expense').then(setCategories).catch(() => {}); }, []));
+
+  useEffect(() => {
+    if (!params.id) return;
+    listBudgets().then(rows => {
+      const budget = rows.find(item => item.id === Number(params.id));
+      if (!budget) return;
+      setCategory(budget.category);
+      setLimit(fromBaseMajor(budget.limit_amount).toFixed(Math.round(Math.log10(minorUnits(currency)))));
+      setMonth(budget.month);
+    });
+  }, [currency, fromBaseMajor, minorUnits, params.id]);
 
   const submit = async () => {
     const amount = Number(limit.replace(',', '.'));
@@ -31,11 +47,11 @@ export default function BudgetForm() {
     }
     try {
       const existing = await listBudgets();
-      if (existing.some(budget => budget.category === category && budget.month === month)) {
+      if (existing.some(budget => budget.id !== (params.id ? Number(params.id) : undefined) && budget.category === category && budget.month === month)) {
         Alert.alert('Presupuesto existente', 'Ya tienes un presupuesto para esa categoría y mes.');
         return;
       }
-      await saveBudget({ category, limit_amount: Math.round(amount * 100), month });
+      await saveBudget({ category, limit_amount: toBaseMinor(amount, currency), month }, params.id ? Number(params.id) : undefined);
       router.back();
     } catch {
       Alert.alert('No se pudo guardar', 'Revisa los datos e inténtalo de nuevo.');
@@ -47,16 +63,16 @@ export default function BudgetForm() {
     <ScrollView style={styles.page} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
       <View style={styles.top}>
         <Pressable accessibilityRole="button" accessibilityLabel="Cerrar" onPress={() => router.back()} style={styles.close}><MaterialCommunityIcons name="close" size={19} color={C.text} /></Pressable>
-        <Text style={styles.title}>Nuevo presupuesto</Text>
+        <Text style={styles.title}>{params.id ? 'Editar presupuesto' : 'Nuevo presupuesto'}</Text>
         <View style={{ width: 34 }} />
       </View>
       <Text style={styles.label}>Categoría</Text>
-      <View style={styles.chips}>{categories.map(item => <Pressable key={item} onPress={() => setCategory(item)} style={[styles.chip, category === item && styles.active]}><Text style={{ color: category === item ? '#11160D' : C.text, fontSize: 12, fontWeight: '600' }}>{item}</Text></Pressable>)}</View>
-      <Text style={styles.label}>Límite mensual</Text>
-      <View style={styles.amountField}><Text style={styles.currency}>$</Text><TextInput value={limit} onChangeText={setLimit} keyboardType="decimal-pad" placeholder="0.00" placeholderTextColor={C.muted} style={styles.amountInput}/><Text style={styles.currencyCode}>MXN</Text></View>
+      <View style={styles.chips}>{categories.map(item => <Pressable key={item.id} onPress={() => setCategory(item.name)} style={[styles.chip, category === item.name && styles.active]}><Text style={{ color: category === item.name ? '#11160D' : C.text, fontSize: 12, fontWeight: '600' }}>{item.name}</Text></Pressable>)}<Pressable onPress={() => router.push('/categories' as never)} style={styles.chip}><Text style={{ color: C.lime, fontSize: 12, fontWeight: '700' }}>+ Agregar</Text></Pressable></View>
+      <Text style={styles.label}>Límite mensual · {currency}</Text>
+      <View style={styles.amountField}><Text style={styles.currency}>{currency}</Text><TextInput value={limit} onChangeText={setLimit} keyboardType="decimal-pad" placeholder="0.00" placeholderTextColor={C.muted} style={styles.amountInput}/></View>
       <Text style={styles.label}>Periodo</Text>
       <TextInput value={month} onChangeText={setMonth} placeholder="AAAA-MM" placeholderTextColor={C.muted} style={styles.input} maxLength={7}/>
-      <Pressable onPress={submit} style={({ pressed }) => [ui.button, pressed && styles.pressed]}><Text style={ui.buttonText}>Guardar presupuesto</Text></Pressable>
+      <Pressable onPress={submit} style={({ pressed }) => [ui.button, pressed && styles.pressed]}><Text style={ui.buttonText}>{params.id ? 'Guardar cambios' : 'Guardar presupuesto'}</Text></Pressable>
     </ScrollView>
     <BottomBar pathname={pathname}/>
   </SafeAreaView>;

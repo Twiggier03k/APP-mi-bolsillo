@@ -1,29 +1,165 @@
 import * as SQLite from 'expo-sqlite';
 
 export type Kind = 'income' | 'expense';
-export type Transaction = { id: number; type: Kind; amount: number; category: string; description: string; date: string };
+export type Transaction = { id: number; type: Kind; amount: number; original_amount: number; currency: string; category: string; description: string; date: string; deleted_at: string | null };
 export type Budget = { id: number; category: string; limit_amount: number; month: string };
+export type RecurringTransaction = { id: number; type: Kind; amount: number; original_amount: number; currency: string; category: string; description: string; start_date: string; active: number };
+export type Category = { id: number; name: string; kind: Kind; is_default: number; active: number };
+export type ExchangeRate = { currency: string; rate: number; date: string };
+export type AppNotification = { id: number; title: string; body: string; created_at: string; read_at: string | null };
+export const DEFAULT_CATEGORIES: Record<Kind, string[]> = {
+  expense: ['Comida', 'Transporte', 'Salud', 'Ocio', 'Hogar', 'Educación', 'Mascotas', 'Ropa', 'Suscripciones', 'Servicios', 'Deudas', 'Otros'],
+  income: ['Salario', 'Freelance', 'Ventas', 'Regalos', 'Otros'],
+};
 let dbPromise: Promise<SQLite.SQLiteDatabase> | undefined;
 
 async function db() {
-  if (!dbPromise) dbPromise = SQLite.openDatabaseAsync('mi-bolsillo.db');
-  const database = await dbPromise;
-  await database.execAsync(`PRAGMA journal_mode = WAL;
-    CREATE TABLE IF NOT EXISTS transactions (id INTEGER PRIMARY KEY AUTOINCREMENT, type TEXT NOT NULL, amount INTEGER NOT NULL, category TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', date TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS budgets (id INTEGER PRIMARY KEY AUTOINCREMENT, category TEXT NOT NULL, limit_amount INTEGER NOT NULL, month TEXT NOT NULL, UNIQUE(category, month));`);
-  return database;
+  if (!dbPromise) dbPromise = (async () => {
+    const database = await SQLite.openDatabaseAsync('mi-bolsillo.db');
+    await database.execAsync(`PRAGMA journal_mode = WAL;
+      CREATE TABLE IF NOT EXISTS transactions (id INTEGER PRIMARY KEY AUTOINCREMENT, type TEXT NOT NULL, amount INTEGER NOT NULL, category TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', date TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS recurring_transactions (id INTEGER PRIMARY KEY AUTOINCREMENT, type TEXT NOT NULL, amount INTEGER NOT NULL, category TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', start_date TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1);
+      CREATE TABLE IF NOT EXISTS recurring_occurrences (recurring_id INTEGER NOT NULL, month TEXT NOT NULL, transaction_id INTEGER NOT NULL, UNIQUE(recurring_id, month));
+      CREATE TABLE IF NOT EXISTS budget_alerts (budget_id INTEGER NOT NULL, month TEXT NOT NULL, threshold INTEGER NOT NULL, notified_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(budget_id, month, threshold));
+      CREATE TABLE IF NOT EXISTS budgets (id INTEGER PRIMARY KEY AUTOINCREMENT, category TEXT NOT NULL, limit_amount INTEGER NOT NULL, month TEXT NOT NULL, UNIQUE(category, month));
+      CREATE TABLE IF NOT EXISTS categories (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, kind TEXT NOT NULL, is_default INTEGER NOT NULL DEFAULT 0, active INTEGER NOT NULL DEFAULT 1, UNIQUE(name, kind));
+      CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS app_notifications (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, body TEXT NOT NULL, created_at TEXT NOT NULL, read_at TEXT);
+      CREATE TABLE IF NOT EXISTS exchange_rates (currency TEXT PRIMARY KEY, rate REAL NOT NULL, date TEXT NOT NULL);`);
+    const columns = await database.getAllAsync<{ name: string }>('PRAGMA table_info(transactions)');
+    if (!columns.some(column => column.name === 'recurring_id')) await database.execAsync('ALTER TABLE transactions ADD COLUMN recurring_id INTEGER');
+    if (!columns.some(column => column.name === 'recurring_month')) await database.execAsync('ALTER TABLE transactions ADD COLUMN recurring_month TEXT');
+    if (!columns.some(column => column.name === 'deleted_at')) await database.execAsync('ALTER TABLE transactions ADD COLUMN deleted_at TEXT');
+    if (!columns.some(column => column.name === 'currency')) await database.execAsync("ALTER TABLE transactions ADD COLUMN currency TEXT NOT NULL DEFAULT 'MXN'");
+    if (!columns.some(column => column.name === 'original_amount')) await database.execAsync('ALTER TABLE transactions ADD COLUMN original_amount INTEGER NOT NULL DEFAULT 0');
+    await database.execAsync('UPDATE transactions SET original_amount=amount WHERE original_amount=0 AND amount<>0');
+    const recurringColumns = await database.getAllAsync<{ name: string }>('PRAGMA table_info(recurring_transactions)');
+    if (!recurringColumns.some(column => column.name === 'currency')) await database.execAsync("ALTER TABLE recurring_transactions ADD COLUMN currency TEXT NOT NULL DEFAULT 'MXN'");
+    if (!recurringColumns.some(column => column.name === 'original_amount')) await database.execAsync('ALTER TABLE recurring_transactions ADD COLUMN original_amount INTEGER NOT NULL DEFAULT 0');
+    await database.execAsync('UPDATE recurring_transactions SET original_amount=amount WHERE original_amount=0 AND amount<>0');
+    await database.execAsync('CREATE UNIQUE INDEX IF NOT EXISTS transactions_recurring_month ON transactions(recurring_id, recurring_month) WHERE recurring_id IS NOT NULL');
+    for (const kind of ['expense', 'income'] as const) {
+      for (const name of DEFAULT_CATEGORIES[kind]) await database.runAsync('INSERT INTO categories(name,kind,is_default) VALUES(?,?,1) ON CONFLICT(name,kind) DO UPDATE SET is_default=1,active=1', name, kind);
+    }
+    await database.runAsync("INSERT OR IGNORE INTO exchange_rates(currency,rate,date) VALUES('MXN',1,'')");
+    return database;
+  })();
+  return dbPromise;
 }
-export async function listTransactions() { return (await (await db()).getAllAsync<Transaction>('SELECT * FROM transactions ORDER BY date DESC, id DESC')) as Transaction[]; }
-export async function saveTransaction(value: Omit<Transaction, 'id'>, id?: number) {
+const dateAtMonth = (year: number, month: number, day: number) => `${year}-${String(month + 1).padStart(2, '0')}-${String(Math.min(day, new Date(year, month + 1, 0).getDate())).padStart(2, '0')}`;
+let recurringSync: Promise<void> | undefined;
+async function syncRecurringTransactions(database: SQLite.SQLiteDatabase) {
+  if (recurringSync) return recurringSync;
+  recurringSync = syncRecurringTransactionsOnce(database);
+  try { await recurringSync; } finally { recurringSync = undefined; }
+}
+async function syncRecurringTransactionsOnce(database: SQLite.SQLiteDatabase) {
+  const current = new Date();
+  const throughMonth = current.getFullYear() * 12 + current.getMonth();
+  const rules = await database.getAllAsync<RecurringTransaction>('SELECT * FROM recurring_transactions WHERE active=1');
+  await database.withTransactionAsync(async () => {
+    for (const rule of rules) {
+      const start = new Date(`${rule.start_date}T00:00:00`);
+      const firstMonth = start.getFullYear() * 12 + start.getMonth();
+      const firstDay = start.getDate();
+      const currencyRate = rule.currency === 'MXN' ? undefined : await database.getFirstAsync<{ rate: number }>('SELECT rate FROM exchange_rates WHERE currency=?', rule.currency);
+      const fractionalDigits = new Intl.NumberFormat('es-MX', { style: 'currency', currency: rule.currency }).resolvedOptions().maximumFractionDigits ?? 2;
+      const recurringAmount = currencyRate && currencyRate.rate > 0
+        ? Math.round((rule.original_amount / (10 ** fractionalDigits)) / currencyRate.rate * 100)
+        : rule.amount;
+      for (let index = firstMonth; index <= throughMonth; index++) {
+        const year = Math.floor(index / 12);
+        const month = index % 12;
+        const occurrenceMonth = `${year}-${String(month + 1).padStart(2, '0')}`;
+        const date = dateAtMonth(year, month, firstDay);
+        if (date > `${current.getFullYear()}-${String(current.getMonth() + 1).padStart(2, '0')}-${String(current.getDate()).padStart(2, '0')}`) continue;
+        const exists = await database.getFirstAsync<{ found: number }>('SELECT 1 AS found FROM recurring_occurrences WHERE recurring_id=? AND month=?', rule.id, occurrenceMonth);
+        if (exists) continue;
+        const result = await database.runAsync('INSERT OR IGNORE INTO transactions(type,amount,category,description,date,recurring_id,recurring_month,currency,original_amount) VALUES(?,?,?,?,?,?,?,?,?)', rule.type, recurringAmount, rule.category, rule.description, date, rule.id, occurrenceMonth, rule.currency, rule.original_amount);
+        const insertedId = result.changes ? result.lastInsertRowId : await database.getFirstAsync<{ id: number }>('SELECT id FROM transactions WHERE recurring_id=? AND recurring_month=?', rule.id, occurrenceMonth).then(row => row?.id ?? 0);
+        if (insertedId) await database.runAsync('INSERT OR IGNORE INTO recurring_occurrences(recurring_id,month,transaction_id) VALUES(?,?,?)', rule.id, occurrenceMonth, insertedId);
+      }
+    }
+  });
+}
+export async function listTransactions() {
   const database = await db();
-  if (id) await database.runAsync('UPDATE transactions SET type=?, amount=?, category=?, description=?, date=? WHERE id=?', value.type, value.amount, value.category, value.description, value.date, id);
-  else await database.runAsync('INSERT INTO transactions(type,amount,category,description,date) VALUES(?,?,?,?,?)', value.type, value.amount, value.category, value.description, value.date);
+  await syncRecurringTransactions(database);
+  return (await database.getAllAsync<Transaction>('SELECT * FROM transactions WHERE deleted_at IS NULL ORDER BY date DESC, id DESC')) as Transaction[];
 }
-export async function deleteTransaction(id: number) { await (await db()).runAsync('DELETE FROM transactions WHERE id=?', id); }
+export async function saveTransaction(value: Omit<Transaction, 'id' | 'deleted_at'>, id?: number) {
+  const database = await db();
+  if (id) await database.runAsync('UPDATE transactions SET type=?, amount=?, original_amount=?, currency=?, category=?, description=?, date=? WHERE id=?', value.type, value.amount, value.original_amount, value.currency, value.category, value.description, value.date, id);
+  else await database.runAsync('INSERT INTO transactions(type,amount,original_amount,currency,category,description,date) VALUES(?,?,?,?,?,?,?)', value.type, value.amount, value.original_amount, value.currency, value.category, value.description, value.date);
+}
+export async function softDeleteTransaction(id: number) { await (await db()).runAsync('UPDATE transactions SET deleted_at=? WHERE id=?', new Date().toISOString(), id); }
+export async function listTrash() { return (await (await db()).getAllAsync<Transaction>('SELECT * FROM transactions WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC, id DESC')) as Transaction[]; }
+export async function restoreTransaction(id: number) { await (await db()).runAsync('UPDATE transactions SET deleted_at=NULL WHERE id=?', id); }
+export async function purgeTransaction(id: number) { await (await db()).runAsync('DELETE FROM transactions WHERE id=?', id); }
 export async function listBudgets() { return (await (await db()).getAllAsync<Budget>('SELECT * FROM budgets ORDER BY category')) as Budget[]; }
+export async function claimBudgetAlert(budgetId: number, month: string, threshold: 80 | 100) {
+  const result = await (await db()).runAsync('INSERT OR IGNORE INTO budget_alerts(budget_id,month,threshold) VALUES(?,?,?)', budgetId, month, threshold);
+  return result.changes > 0;
+}
+export async function insertAppNotification(title: string, body: string) {
+  const created_at = new Date().toISOString();
+  const result = await (await db()).runAsync('INSERT INTO app_notifications(title,body,created_at) VALUES(?,?,?)', title, body, created_at);
+  return { id: result.lastInsertRowId, title, body, created_at, read_at: null } satisfies AppNotification;
+}
+export async function listAppNotifications() {
+  return (await (await db()).getAllAsync<AppNotification>('SELECT * FROM app_notifications ORDER BY created_at DESC, id DESC')) as AppNotification[];
+}
+export async function countUnreadAppNotifications() {
+  const row = await (await db()).getFirstAsync<{ count: number }>('SELECT COUNT(*) AS count FROM app_notifications WHERE read_at IS NULL');
+  return row?.count ?? 0;
+}
+export async function markAppNotificationsRead() {
+  await (await db()).runAsync('UPDATE app_notifications SET read_at=? WHERE read_at IS NULL', new Date().toISOString());
+}
 export async function saveBudget(value: Omit<Budget, 'id'>, id?: number) {
   const database = await db();
   if (id) await database.runAsync('UPDATE budgets SET category=?, limit_amount=?, month=? WHERE id=?', value.category, value.limit_amount, value.month, id);
   else await database.runAsync('INSERT INTO budgets(category,limit_amount,month) VALUES(?,?,?)', value.category, value.limit_amount, value.month);
 }
 export async function deleteBudget(id: number) { await (await db()).runAsync('DELETE FROM budgets WHERE id=?', id); }
+export async function saveRecurringTransaction(value: Omit<RecurringTransaction, 'id' | 'active'>) {
+  await (await db()).runAsync('INSERT INTO recurring_transactions(type,amount,original_amount,currency,category,description,start_date) VALUES(?,?,?,?,?,?,?)', value.type, value.amount, value.original_amount, value.currency, value.category, value.description, value.start_date);
+}
+export async function listRecurringTransactions() {
+  return (await (await db()).getAllAsync<RecurringTransaction>('SELECT * FROM recurring_transactions WHERE active=1 ORDER BY start_date DESC, id DESC')) as RecurringTransaction[];
+}
+export async function stopRecurringTransaction(id: number) {
+  await (await db()).runAsync('UPDATE recurring_transactions SET active=0 WHERE id=?', id);
+}
+export async function listCategories(kind: Kind) {
+  return (await (await db()).getAllAsync<Category>('SELECT * FROM categories WHERE kind=? AND active=1 ORDER BY is_default DESC, name COLLATE NOCASE', kind)) as Category[];
+}
+export async function addCategory(name: string, kind: Kind) {
+  const trimmed = name.trim();
+  if (!trimmed) throw new Error('La categoría necesita un nombre.');
+  const database = await db();
+  const exists = await database.getFirstAsync<{ id: number }>('SELECT id FROM categories WHERE kind=? AND name=? COLLATE NOCASE', kind, trimmed);
+  if (exists) throw new Error('Ya existe una categoría con ese nombre.');
+  await database.runAsync('INSERT INTO categories(name,kind,is_default) VALUES(?,?,0)', trimmed, kind);
+}
+export async function deactivateCategory(id: number) {
+  await (await db()).runAsync('UPDATE categories SET active=0 WHERE id=? AND is_default=0', id);
+}
+export async function getSetting(key: string, fallback: string) {
+  const row = await (await db()).getFirstAsync<{ value: string }>('SELECT value FROM app_settings WHERE key=?', key);
+  return row?.value ?? fallback;
+}
+export async function setSetting(key: string, value: string) {
+  await (await db()).runAsync('INSERT INTO app_settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value', key, value);
+}
+export async function getExchangeRates() {
+  return (await (await db()).getAllAsync<ExchangeRate>('SELECT currency,rate,date FROM exchange_rates ORDER BY currency')) as ExchangeRate[];
+}
+export async function saveExchangeRates(date: string, rates: Record<string, number>) {
+  const database = await db();
+  await database.withTransactionAsync(async () => {
+    for (const [currency, rate] of Object.entries({ MXN: 1, ...rates })) {
+      await database.runAsync('INSERT INTO exchange_rates(currency,rate,date) VALUES(?,?,?) ON CONFLICT(currency) DO UPDATE SET rate=excluded.rate,date=excluded.date', currency, rate, date);
+    }
+  });
+}

@@ -1,17 +1,23 @@
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { useFocusEffect } from 'expo-router';
-import { useCallback, useState } from 'react';
+import { useCallback, useContext, useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
+import Animated, { Easing, useAnimatedStyle, useSharedValue, withDelay, withTiming } from 'react-native-reanimated';
 import { C } from '@/constants/theme';
-import { listTransactions, Transaction } from '@/database';
-import { money, Page, Panel, Title, ui } from '@/components/finance-ui';
+import { Transaction } from '@/database';
+import { getTransactionsCache, refreshTransactionsCache } from '@/services/data-cache';
+import { Page, Panel, Title, ui } from '@/components/finance-ui';
+import { useCurrency } from '@/services/currency-context';
+import { PagerTabActiveContext } from '@/components/pager-context';
 
 const monthKey = (date: Date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
 
 export default function Statistics() {
-  const [rows, setRows] = useState<Transaction[]>([]);
+  const { formatBase } = useCurrency();
+  const active = useContext(PagerTabActiveContext);
+  const [rows, setRows] = useState<Transaction[]>(getTransactionsCache);
   const [selectedMonth, setSelectedMonth] = useState(() => new Date(new Date().getFullYear(), new Date().getMonth(), 1));
-  useFocusEffect(useCallback(() => { listTransactions().then(setRows).catch(() => {}); }, []));
+  useFocusEffect(useCallback(() => { refreshTransactionsCache().then(setRows).catch(() => {}); }, []));
 
   const key = monthKey(selectedMonth);
   const current = rows.filter(t => t.date.startsWith(key));
@@ -41,21 +47,43 @@ export default function Statistics() {
       <Pressable accessibilityRole="button" accessibilityLabel="Mes siguiente" hitSlop={8} onPress={() => changeMonth(1)}><MaterialCommunityIcons name="chevron-right" size={22} color={C.lime} /></Pressable>
     </Panel>
     <View style={styles.summary}>
-      <Panel style={styles.summaryCard}><Text style={ui.muted}>Ingresos</Text><Text style={styles.income}>{money(income)}</Text></Panel>
-      <Panel style={styles.summaryCard}><Text style={ui.muted}>Gastos</Text><Text style={styles.expense}>{money(expense)}</Text></Panel>
+      <Panel style={styles.summaryCard}><Text style={ui.muted}>Ingresos</Text><Text style={styles.income}>{formatBase(income)}</Text></Panel>
+      <Panel style={styles.summaryCard}><Text style={ui.muted}>Gastos</Text><Text style={styles.expense}>{formatBase(expense)}</Text></Panel>
     </View>
     <Panel>
       <View style={styles.chartHead}><Text style={ui.text}>Últimos 6 meses</Text><View style={styles.legend}><View style={[styles.legendDot, { backgroundColor: C.lime }]} /><Text style={styles.legendText}>Ingresos</Text><View style={[styles.legendDot, { backgroundColor: C.cyan }]} /><Text style={styles.legendText}>Gastos</Text></View></View>
-      <View style={styles.chart}>{chart.map((item, index) => <View key={`${item.label}-${index}`} style={styles.group}><View style={styles.bars}><View style={[styles.bar, { height: item.income ? Math.max(4, 100 * item.income / max) : 0, backgroundColor: C.lime }]} /><View style={[styles.bar, { height: item.expense ? Math.max(4, 100 * item.expense / max) : 0, backgroundColor: C.cyan }]} /></View><Text style={styles.month}>{item.label}</Text></View>)}</View>
+      <View style={styles.chart}>{chart.map((item, index) => <View key={`${item.label}-${index}`} style={styles.group}><View style={styles.bars}><GrowingBar active={active} target={item.income ? Math.max(4, 100 * item.income / max) : 0} delay={index * 90} color={C.lime}/><GrowingBar active={active} target={item.expense ? Math.max(4, 100 * item.expense / max) : 0} delay={index * 90 + 35} color={C.cyan}/></View><Text style={styles.month}>{item.label}</Text></View>)}</View>
     </Panel>
     <Panel>
       <Text style={ui.text}>Gastos por categoría</Text>
       {categories.length === 0
         ? <Text style={[ui.muted, { marginTop: 15 }]}>Aún no hay gastos registrados en este periodo.</Text>
-        : categories.map(([name, amount], index) => <View key={name} style={styles.category}><View style={styles.catRow}><Text style={ui.text}>{name}</Text><Text style={ui.muted}>{money(amount)} · {expense ? Math.round(amount / expense * 100) : 0}%</Text></View><View style={styles.track}><View style={[styles.fill, { width: `${expense ? amount / expense * 100 : 0}%`, backgroundColor: index % 2 === 0 ? C.cyan : C.lime }]} /></View></View>)}
+        : categories.map(([name, amount], index) => <View key={name} style={styles.category}><View style={styles.catRow}><Text style={ui.text}>{name}</Text><Text style={ui.muted}>{formatBase(amount)} · {expense ? Math.round(amount / expense * 100) : 0}%</Text></View><View style={styles.track}><GrowingLine active={active} target={expense ? amount / expense * 100 : 0} delay={index * 75} color={index % 2 === 0 ? C.cyan : C.lime}/></View></View>)}
     </Panel>
-    <Panel><Text style={ui.text}>Balance del mes</Text><Text style={[styles.monthBalance, { color: income - expense >= 0 ? C.green : C.coral }]}>{money(income - expense)}</Text></Panel>
+    <Panel><Text style={ui.text}>Balance del mes</Text><Text style={[styles.monthBalance, { color: income - expense >= 0 ? C.green : C.coral }]}>{formatBase(income - expense)}</Text></Panel>
   </Page>;
+}
+
+function GrowingBar({ active, target, delay, color }: { active: boolean; target: number; delay: number; color: string }) {
+  const height = useSharedValue(0);
+  useEffect(() => {
+    if (!active) { height.set(0); return; }
+    height.set(0);
+    height.set(withDelay(delay, withTiming(target, { duration: 560, easing: Easing.out(Easing.cubic) })));
+  }, [active, delay, height, target]);
+  const animatedStyle = useAnimatedStyle(() => ({ height: height.get() }));
+  return <Animated.View style={[styles.bar, { backgroundColor: color }, animatedStyle]} />;
+}
+
+function GrowingLine({ active, target, delay, color }: { active: boolean; target: number; delay: number; color: string }) {
+  const width = useSharedValue(0);
+  useEffect(() => {
+    if (!active) { width.set(0); return; }
+    width.set(0);
+    width.set(withDelay(delay, withTiming(Math.min(100, target), { duration: 620, easing: Easing.out(Easing.cubic) })));
+  }, [active, delay, target, width]);
+  const animatedStyle = useAnimatedStyle(() => ({ width: `${width.get()}%` }));
+  return <Animated.View style={[styles.fill, { backgroundColor: color }, animatedStyle]} />;
 }
 
 const styles = StyleSheet.create({

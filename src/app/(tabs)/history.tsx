@@ -1,0 +1,53 @@
+import { MaterialCommunityIcons } from '@expo/vector-icons';
+import { router, useFocusEffect } from 'expo-router';
+import { useCallback, useContext, useEffect, useState } from 'react';
+import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
+import { C } from '@/constants/theme';
+import { restoreTransaction, softDeleteTransaction, Transaction } from '@/database';
+import { getTransactionsCache, refreshTransactionsCache } from '@/services/data-cache';
+import { Page, Title, ui } from '@/components/finance-ui';
+import { useCurrency } from '@/services/currency-context';
+import { PagerTabActiveContext } from '@/components/pager-context';
+
+export default function HistoryScreen() {
+  const active = useContext(PagerTabActiveContext);
+  const { formatBase, formatOriginal, currency } = useCurrency();
+  const [rows, setRows] = useState<Transaction[]>(getTransactionsCache);
+  const [filter, setFilter] = useState('Todos');
+  const [month, setMonth] = useState(true);
+  const [recentlyDeleted, setRecentlyDeleted] = useState<Transaction | null>(null);
+  const refresh = useCallback(() => { refreshTransactionsCache().then(setRows).catch(() => {}); }, []);
+  useFocusEffect(useCallback(() => { refresh(); }, [refresh]));
+  useEffect(() => { if (active) refresh(); }, [active, refresh]);
+  const visible = rows.filter(item => (filter === 'Todos' || (filter === 'Ingresos' ? item.type === 'income' : item.type === 'expense'))
+    && (!month || item.date.startsWith(`${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, '0')}`)));
+  const remove = (transaction: Transaction) => Alert.alert('Mover a papelera', 'Podrás restaurar este movimiento desde Papelera.', [
+    { text: 'Cancelar', style: 'cancel' },
+    { text: 'Eliminar', style: 'destructive', onPress: async () => { await softDeleteTransaction(transaction.id); setRecentlyDeleted(transaction); refresh(); } },
+  ]);
+  const undo = async () => {
+    if (!recentlyDeleted) return;
+    await restoreTransaction(recentlyDeleted.id);
+    setRecentlyDeleted(null);
+    refresh();
+  };
+
+  return <Page>
+    <Title right={<View style={styles.titleActions}><Pressable onPress={() => router.push('/trash' as never)} style={styles.trashButton}><MaterialCommunityIcons name="trash-can-outline" size={17} color={C.text}/><Text style={ui.text}>Papelera</Text></Pressable><Pressable style={styles.add} onPress={() => router.push({ pathname: '/transaction/new', params: { type: 'expense' } })}><MaterialCommunityIcons name="plus" size={21} color="#111"/></Pressable></View>}>Movimientos</Title>
+    <View style={styles.filters}>{['Todos', 'Ingresos', 'Gastos'].map(value => <Pressable key={value} onPress={() => setFilter(value)} style={[styles.pill, filter === value && styles.selected]}><Text style={[styles.pillText, filter === value && styles.selectedText]}>{value}</Text></Pressable>)}<Pressable style={styles.pill} onPress={() => setMonth(value => !value)}><Text style={styles.pillText}>{month ? new Date().toLocaleDateString('es-MX', { month: 'long' }) : 'Todo el tiempo'}</Text></Pressable></View>
+    <Text style={ui.muted}>{month ? 'Este mes' : 'Todo el tiempo'} · {visible.length} movimientos</Text>
+    {recentlyDeleted && <View style={styles.undoBanner}><Text style={styles.undoText}>Movimiento enviado a Papelera</Text><Pressable onPress={undo}><Text style={styles.undoAction}>Deshacer</Text></Pressable></View>}
+    {visible.length === 0 ? <View style={styles.empty}><MaterialCommunityIcons name="receipt-text-outline" size={30} color={C.muted}/><Text style={ui.text}>No hay movimientos para mostrar</Text><Text style={ui.muted}>Registra un ingreso o gasto para comenzar.</Text></View> : visible.map(transaction => <View key={transaction.id} style={styles.item}>
+      <View style={styles.icon}><MaterialCommunityIcons name={transaction.type === 'income' ? 'cash-plus' : 'cart-outline'} size={18} color={transaction.type === 'income' ? C.green : C.coral}/></View>
+      <Pressable style={{ flex: 1 }} onPress={() => router.push({ pathname: '/transaction/new', params: { id: String(transaction.id) } })}><Text style={styles.name}>{transaction.description || transaction.category}</Text><Text style={ui.muted}>{transaction.category} · {transaction.date}</Text></Pressable>
+      <View style={{ alignItems: 'flex-end', gap: 7 }}><Text style={{ color: transaction.type === 'income' ? C.green : C.coral, fontSize: 14, fontWeight: '800' }}>{transaction.type === 'income' ? '+' : '−'} {formatBase(transaction.amount)}</Text>{transaction.currency !== currency && <Text style={ui.muted}>{formatOriginal(transaction.original_amount, transaction.currency)}</Text>}<View style={styles.controls}><Pressable style={styles.editAction} onPress={() => router.push({ pathname: '/transaction/new', params: { id: String(transaction.id) } })}><Text style={ui.lime}>Editar</Text></Pressable><Pressable style={styles.deleteAction} onPress={() => remove(transaction)}><Text style={{ color: C.coral }}>Eliminar</Text></Pressable></View></View>
+    </View>)}
+  </Page>;
+}
+
+const styles = StyleSheet.create({
+  titleActions: { flexDirection: 'row', alignItems: 'center', gap: 8 }, trashButton: { height: 34, flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 8, borderRadius: 15, backgroundColor: C.surface },
+  add: { width: 34, height: 34, borderRadius: 17, backgroundColor: C.lime, alignItems: 'center', justifyContent: 'center' }, filters: { flexDirection: 'row', gap: 6, flexWrap: 'wrap' }, pill: { paddingHorizontal: 12, height: 32, borderRadius: 17, alignItems: 'center', justifyContent: 'center', backgroundColor: C.surface }, selected: { backgroundColor: C.lime }, pillText: { fontSize: 12, color: C.text, fontWeight: '600' }, selectedText: { color: '#111' },
+  undoBanner: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', backgroundColor: C.raised, borderRadius: 13, paddingHorizontal: 14, paddingVertical: 12 }, undoText: { color: C.text, fontSize: 13 }, undoAction: { color: C.lime, fontWeight: '800' }, empty: { alignItems: 'center', justifyContent: 'center', gap: 12, padding: 42, backgroundColor: C.surface, borderRadius: 17, marginTop: 8 },
+  item: { minHeight: 79, flexDirection: 'row', alignItems: 'center', gap: 10, borderRadius: 15, backgroundColor: C.surface, paddingHorizontal: 11, paddingVertical: 10 }, icon: { width: 34, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center', backgroundColor: C.raised }, name: { color: C.text, fontSize: 14, fontWeight: '600', marginBottom: 4 }, controls: { flexDirection: 'row', gap: 5 }, editAction: { borderWidth: 1, borderColor: C.lime, borderRadius: 12, paddingHorizontal: 10, paddingVertical: 4 }, deleteAction: { borderWidth: 1, borderColor: C.coral, borderRadius: 12, paddingHorizontal: 10, paddingVertical: 4 },
+});
