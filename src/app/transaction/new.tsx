@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { C } from '@/constants/theme';
-import { Category, Kind, listBudgets, listCategories, listTransactions, saveRecurringTransaction, saveTransaction } from '@/database';
+import { Category, getTransaction, Kind, listBudgets, listCategories, listTransactions, saveRecurringTransaction, saveTransaction } from '@/database';
 import { AppHeader, BottomBar, ui } from '@/components/finance-ui';
 import DatePicker, { toISO } from '@/components/date-picker';
 import { checkBudgetAlerts } from '@/services/budget-alerts';
@@ -31,8 +31,7 @@ export default function TransactionForm() {
   }, [type]));
   useEffect(() => {
     if (!params.id) return;
-    listTransactions().then(rows => {
-      const transaction = rows.find(item => item.id === Number(params.id));
+    getTransaction(Number(params.id)).then(transaction => {
       if (!transaction) return;
       setType(transaction.type);
       setAmount(String(transaction.original_amount / minorUnits(transaction.currency as CurrencyCode)));

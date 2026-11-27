@@ -11,13 +11,48 @@ export const DEFAULT_CATEGORIES: Record<Kind, string[]> = {
   expense: ['Comida', 'Transporte', 'Salud', 'Ocio', 'Hogar', 'Educación', 'Mascotas', 'Ropa', 'Suscripciones', 'Servicios', 'Deudas', 'Otros'],
   income: ['Salario', 'Freelance', 'Ventas', 'Regalos', 'Otros'],
 };
-const SCHEMA_VERSION = 1;
+const SCHEMA_VERSION = 2;
 let dbPromise: Promise<SQLite.SQLiteDatabase> | undefined;
+let transactionRevision = 0;
+let budgetRevision = 0;
+
+export function getTransactionRevision() {
+  return transactionRevision;
+}
+
+export function getBudgetRevision() {
+  return budgetRevision;
+}
+
+// The default categories are repaired when missing, exactly like the previous
+// unconditional upserts, but without issuing 17 writes on every launch.
+async function ensureDefaultCategories(database: SQLite.SQLiteDatabase) {
+  const rows = await database.getAllAsync<{ name: string; kind: string; active: number }>('SELECT name,kind,active FROM categories WHERE is_default=1');
+  const present = new Set(rows.filter(row => row.active === 1).map(row => `${row.kind}:${row.name}`));
+  const missing: [string, Kind][] = [];
+  for (const kind of ['expense', 'income'] as const) {
+    for (const name of DEFAULT_CATEGORIES[kind]) {
+      if (!present.has(`${kind}:${name}`)) missing.push([name, kind]);
+    }
+  }
+  if (missing.length === 0) return;
+  for (const [name, kind] of missing) {
+    await database.runAsync('INSERT INTO categories(name,kind,is_default) VALUES(?,?,1) ON CONFLICT(name,kind) DO UPDATE SET is_default=1,active=1', name, kind);
+  }
+}
 
 async function migrate(database: SQLite.SQLiteDatabase) {
   // Journal mode cannot be changed from inside a transaction.
   await database.execAsync('PRAGMA journal_mode = WAL;');
   await database.withTransactionAsync(async () => {
+    const versionRow = await database.getFirstAsync<{ user_version: number }>('PRAGMA user_version');
+    const version = versionRow?.user_version ?? 0;
+    if (version >= SCHEMA_VERSION) {
+      await ensureDefaultCategories(database);
+      await database.runAsync("INSERT OR IGNORE INTO exchange_rates(currency,rate,date) VALUES('MXN',1,'')");
+      return;
+    }
+
     await database.execAsync(`CREATE TABLE IF NOT EXISTS transactions (id INTEGER PRIMARY KEY AUTOINCREMENT, type TEXT NOT NULL, amount INTEGER NOT NULL, category TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', date TEXT NOT NULL, recurring_id INTEGER, recurring_month TEXT, deleted_at TEXT, currency TEXT NOT NULL DEFAULT 'MXN', original_amount INTEGER NOT NULL DEFAULT 0);
       CREATE TABLE IF NOT EXISTS recurring_transactions (id INTEGER PRIMARY KEY AUTOINCREMENT, type TEXT NOT NULL, amount INTEGER NOT NULL, category TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', start_date TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1, currency TEXT NOT NULL DEFAULT 'MXN', original_amount INTEGER NOT NULL DEFAULT 0);
       CREATE TABLE IF NOT EXISTS recurring_occurrences (recurring_id INTEGER NOT NULL, month TEXT NOT NULL, transaction_id INTEGER NOT NULL, UNIQUE(recurring_id, month));
@@ -46,18 +81,32 @@ async function migrate(database: SQLite.SQLiteDatabase) {
       if (!recurringColumns.some(item => item.name === column)) await database.execAsync(definition);
     }
 
-    // This backfill must run exactly once: on later launches original_amount is
-    // user data and a legitimate zero must never be replaced by amount.
-    const versionRow = await database.getFirstAsync<{ user_version: number }>('PRAGMA user_version');
-    if (!versionRow?.user_version) {
+    // Schema-level unique index (not a versioned step): it must exist for the
+    // recurring sync's INSERT OR IGNORE to keep working.
+    await database.execAsync('CREATE UNIQUE INDEX IF NOT EXISTS transactions_recurring_month ON transactions(recurring_id, recurring_month) WHERE recurring_id IS NOT NULL');
+
+    // Versioned, additive migrations. Each step runs once; a fresh install
+    // starts at 0 and applies every step, an existing install only applies the
+    // ones it is missing. No step drops data; v1 retains the established
+    // one-time original_amount backfill and v2 only adds indexes.
+    // v1: original_amount was introduced; seed it from amount exactly once.
+    // On later launches original_amount is user data and a legitimate zero must
+    // never be replaced by amount.
+    if (version < 1) {
       await database.execAsync('UPDATE transactions SET original_amount=amount WHERE original_amount=0 AND amount<>0');
       await database.execAsync('UPDATE recurring_transactions SET original_amount=amount WHERE original_amount=0 AND amount<>0');
-      await database.execAsync(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+      await database.execAsync('PRAGMA user_version = 1');
     }
-    await database.execAsync('CREATE UNIQUE INDEX IF NOT EXISTS transactions_recurring_month ON transactions(recurring_id, recurring_month) WHERE recurring_id IS NOT NULL');
-    for (const kind of ['expense', 'income'] as const) {
-      for (const name of DEFAULT_CATEGORIES[kind]) await database.runAsync('INSERT INTO categories(name,kind,is_default) VALUES(?,?,1) ON CONFLICT(name,kind) DO UPDATE SET is_default=1,active=1', name, kind);
+
+    // v2: indexes for the two hot reads. Partial indexes keep the write cost on
+    // rows that actually match each query.
+    if (version < 2) {
+      await database.execAsync('CREATE INDEX IF NOT EXISTS transactions_active_date ON transactions(date DESC, id DESC) WHERE deleted_at IS NULL');
+      await database.execAsync('CREATE INDEX IF NOT EXISTS transactions_deleted_date ON transactions(deleted_at DESC, id DESC) WHERE deleted_at IS NOT NULL');
+      await database.execAsync('PRAGMA user_version = 2');
     }
+
+    await ensureDefaultCategories(database);
     await database.runAsync("INSERT OR IGNORE INTO exchange_rates(currency,rate,date) VALUES('MXN',1,'')");
   });
 }
@@ -71,6 +120,15 @@ async function db() {
   return dbPromise;
 }
 const dateAtMonth = (year: number, month: number, day: number) => `${year}-${String(month + 1).padStart(2, '0')}-${String(Math.min(day, new Date(year, month + 1, 0).getDate())).padStart(2, '0')}`;
+const currencyDigitsCache = new Map<string, number>();
+function currencyDigits(currency: string) {
+  let digits = currencyDigitsCache.get(currency);
+  if (digits === undefined) {
+    digits = new Intl.NumberFormat('es-MX', { style: 'currency', currency }).resolvedOptions().maximumFractionDigits ?? 2;
+    currencyDigitsCache.set(currency, digits);
+  }
+  return digits;
+}
 let recurringSync: Promise<void> | undefined;
 let recurringSyncDay: string | undefined;
 let recurringSyncGeneration = 0;
@@ -104,13 +162,14 @@ async function syncRecurringTransactionsOnce(database: SQLite.SQLiteDatabase, cu
   ]);
   const rates = new Map(savedRates.map(item => [item.currency, item.rate]));
   const occurrenceKeys = new Set(existingOccurrences.map(item => `${item.recurring_id}:${item.month}`));
+  let insertedTransaction = false;
   await database.withTransactionAsync(async () => {
     for (const rule of rules) {
       const start = new Date(`${rule.start_date}T00:00:00`);
       const firstMonth = start.getFullYear() * 12 + start.getMonth();
       const firstDay = start.getDate();
       const currencyRate = rule.currency === 'MXN' ? undefined : rates.get(rule.currency);
-      const fractionalDigits = new Intl.NumberFormat('es-MX', { style: 'currency', currency: rule.currency }).resolvedOptions().maximumFractionDigits ?? 2;
+      const fractionalDigits = currencyDigits(rule.currency);
       const recurringAmount = currencyRate && currencyRate > 0
         ? Math.round((rule.original_amount / (10 ** fractionalDigits)) / currencyRate * 100)
         : rule.amount;
@@ -123,6 +182,7 @@ async function syncRecurringTransactionsOnce(database: SQLite.SQLiteDatabase, cu
         const occurrenceKey = `${rule.id}:${occurrenceMonth}`;
         if (occurrenceKeys.has(occurrenceKey)) continue;
         const result = await database.runAsync('INSERT OR IGNORE INTO transactions(type,amount,category,description,date,recurring_id,recurring_month,currency,original_amount) VALUES(?,?,?,?,?,?,?,?,?)', rule.type, recurringAmount, rule.category, rule.description, date, rule.id, occurrenceMonth, rule.currency, rule.original_amount);
+        if (result.changes) insertedTransaction = true;
         const insertedId = result.changes ? result.lastInsertRowId : await database.getFirstAsync<{ id: number }>('SELECT id FROM transactions WHERE recurring_id=? AND recurring_month=?', rule.id, occurrenceMonth).then(row => row?.id ?? 0);
         if (insertedId) {
           await database.runAsync('INSERT OR IGNORE INTO recurring_occurrences(recurring_id,month,transaction_id) VALUES(?,?,?)', rule.id, occurrenceMonth, insertedId);
@@ -131,21 +191,41 @@ async function syncRecurringTransactionsOnce(database: SQLite.SQLiteDatabase, cu
       }
     }
   });
+  if (insertedTransaction) transactionRevision += 1;
 }
 export async function listTransactions() {
   const database = await db();
   await syncRecurringTransactions(database);
   return (await database.getAllAsync<Transaction>('SELECT * FROM transactions WHERE deleted_at IS NULL ORDER BY date DESC, id DESC')) as Transaction[];
 }
+export async function getTransaction(id: number) {
+  // Same visibility rule the edit form had when it scanned listTransactions().
+  const database = await db();
+  await syncRecurringTransactions(database);
+  // A scan-and-compare returned no row for NaN, Infinity, or fractional IDs;
+  // avoid passing those invalid bindings to SQLite.
+  if (!Number.isSafeInteger(id)) return undefined;
+  return (await database.getFirstAsync<Transaction>('SELECT * FROM transactions WHERE id=? AND deleted_at IS NULL', id)) as Transaction | undefined;
+}
 export async function saveTransaction(value: Omit<Transaction, 'id' | 'deleted_at'>, id?: number) {
   const database = await db();
   if (id) await database.runAsync('UPDATE transactions SET type=?, amount=?, original_amount=?, currency=?, category=?, description=?, date=? WHERE id=?', value.type, value.amount, value.original_amount, value.currency, value.category, value.description, value.date, id);
   else await database.runAsync('INSERT INTO transactions(type,amount,original_amount,currency,category,description,date) VALUES(?,?,?,?,?,?,?)', value.type, value.amount, value.original_amount, value.currency, value.category, value.description, value.date);
+  transactionRevision += 1;
 }
-export async function softDeleteTransaction(id: number) { await (await db()).runAsync('UPDATE transactions SET deleted_at=? WHERE id=?', new Date().toISOString(), id); }
+export async function softDeleteTransaction(id: number) {
+  const result = await (await db()).runAsync('UPDATE transactions SET deleted_at=? WHERE id=?', new Date().toISOString(), id);
+  if (result.changes) transactionRevision += 1;
+}
 export async function listTrash() { return (await (await db()).getAllAsync<Transaction>('SELECT * FROM transactions WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC, id DESC')) as Transaction[]; }
-export async function restoreTransaction(id: number) { await (await db()).runAsync('UPDATE transactions SET deleted_at=NULL WHERE id=?', id); }
-export async function purgeTransaction(id: number) { await (await db()).runAsync('DELETE FROM transactions WHERE id=?', id); }
+export async function restoreTransaction(id: number) {
+  const result = await (await db()).runAsync('UPDATE transactions SET deleted_at=NULL WHERE id=?', id);
+  if (result.changes) transactionRevision += 1;
+}
+export async function purgeTransaction(id: number) {
+  const result = await (await db()).runAsync('DELETE FROM transactions WHERE id=?', id);
+  if (result.changes) transactionRevision += 1;
+}
 export async function listBudgets() { return (await (await db()).getAllAsync<Budget>('SELECT * FROM budgets ORDER BY category')) as Budget[]; }
 export async function claimBudgetAlert(budgetId: number, month: string, threshold: 80 | 100) {
   const result = await (await db()).runAsync('INSERT OR IGNORE INTO budget_alerts(budget_id,month,threshold) VALUES(?,?,?)', budgetId, month, threshold);
@@ -170,10 +250,15 @@ export async function saveBudget(value: Omit<Budget, 'id'>, id?: number) {
   const database = await db();
   if (id) await database.runAsync('UPDATE budgets SET category=?, limit_amount=?, month=? WHERE id=?', value.category, value.limit_amount, value.month, id);
   else await database.runAsync('INSERT INTO budgets(category,limit_amount,month) VALUES(?,?,?)', value.category, value.limit_amount, value.month);
+  budgetRevision += 1;
 }
-export async function deleteBudget(id: number) { await (await db()).runAsync('DELETE FROM budgets WHERE id=?', id); }
+export async function deleteBudget(id: number) {
+  const result = await (await db()).runAsync('DELETE FROM budgets WHERE id=?', id);
+  if (result.changes) budgetRevision += 1;
+}
 export async function saveRecurringTransaction(value: Omit<RecurringTransaction, 'id' | 'active'>) {
   await (await db()).runAsync('INSERT INTO recurring_transactions(type,amount,original_amount,currency,category,description,start_date) VALUES(?,?,?,?,?,?,?)', value.type, value.amount, value.original_amount, value.currency, value.category, value.description, value.start_date);
+  transactionRevision += 1;
   recurringSyncGeneration += 1;
   recurringSyncDay = undefined;
   recurringSync = undefined;

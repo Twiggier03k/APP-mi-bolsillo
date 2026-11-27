@@ -26,6 +26,7 @@ type CurrencyContextValue = {
 const CurrencyContext = createContext<CurrencyContextValue | null>(null);
 const CurrencyRefreshingContext = createContext<boolean | null>(null);
 const numberFormatters = new Map<string, Intl.NumberFormat>();
+const fractionDigitsCache = new Map<string, number>();
 function getCurrencyFormatter(code: string) {
   let formatter = numberFormatters.get(code);
   if (!formatter) {
@@ -33,6 +34,16 @@ function getCurrencyFormatter(code: string) {
     numberFormatters.set(code, formatter);
   }
   return formatter;
+}
+// resolvedOptions() allocates a new object on every call, and this runs once per
+// row in lists, so the digit count is resolved once per currency.
+function getFractionDigits(code: string) {
+  let digits = fractionDigitsCache.get(code);
+  if (digits === undefined) {
+    digits = getCurrencyFormatter(code).resolvedOptions().maximumFractionDigits ?? 2;
+    fractionDigitsCache.set(code, digits);
+  }
+  return digits;
 }
 const rateUrl = `https://api.frankfurter.dev/v2/rates?base=MXN&quotes=${CURRENCIES.filter(item => item.code !== 'MXN').map(item => item.code).join(',')}`;
 
@@ -86,7 +97,7 @@ export function CurrencyProvider({ children }: PropsWithChildren) {
   }, [rates]);
 
   const value = useMemo<CurrencyContextValue>(() => {
-    const fractionDigits = (code: string) => getCurrencyFormatter(code).resolvedOptions().maximumFractionDigits ?? 2;
+    const fractionDigits = (code: string) => getFractionDigits(code);
     const minorUnits = (code: CurrencyCode) => 10 ** fractionDigits(code);
     return {
       currency, rates, rateDate, setCurrency, refreshRates, minorUnits,

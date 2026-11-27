@@ -70,6 +70,15 @@ export default function HomeScreen() {
     }
     return { monthRows, income, expense, balance, summaryExpense };
   }, [month, openingBalance, summaryPeriod, today, transactions, weekStartKey]);
+  // Single pass over the month rows instead of one filter+reduce per budget.
+  const spentByCategory = useMemo(() => {
+    const totals = new Map<string, number>();
+    for (const transaction of monthRows) {
+      if (transaction.type !== 'expense') continue;
+      totals.set(transaction.category, (totals.get(transaction.category) ?? 0) + transaction.amount);
+    }
+    return totals;
+  }, [monthRows]);
   const openTab = (path: TabPath) => {
     if (navigateToTab) navigateToTab(path);
     else router.push(path as never);
@@ -132,7 +141,7 @@ export default function HomeScreen() {
     {budgets.length === 0
       ? <Panel><Text style={ui.muted}>Crea un presupuesto mensual para mantener tus gastos en equilibrio.</Text></Panel>
       : budgets.filter(b => b.month === month).slice(0, 2).map(b => {
-        const spent = monthRows.filter(t => t.type === 'expense' && t.category === b.category).reduce((a, t) => a + t.amount, 0);
+        const spent = spentByCategory.get(b.category) ?? 0;
         return <Panel key={b.id} style={styles.budget}><View style={styles.row}><Text style={styles.transTitle}>{b.category}</Text><Text style={ui.muted}>{formatBase(spent)} / {formatBase(b.limit_amount)}</Text></View><View style={styles.track}><View style={[styles.fill, { width: `${Math.min(100, spent / b.limit_amount * 100)}%` }]} /></View></Panel>;
       })}
   </Page>;

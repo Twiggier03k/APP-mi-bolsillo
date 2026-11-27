@@ -152,7 +152,10 @@ function makeScene(tree: TreeDef): Scene {
   return { leaves, trunk, branches, sparks, pal: tree.pal };
 }
 
-const SCENES = TREES.map(makeScene);
+const sceneCache: (Scene | undefined)[] = Array(TREES.length);
+function getScene(index: number) {
+  return (sceneCache[index] ??= makeScene(TREES[index]));
+}
 
 function shapePaths(shape: Shape, p: (x: number, y: number) => string) {
   switch (shape) {
@@ -201,7 +204,10 @@ function buildBuckets(scene: Scene, shape: Shape, count: number): Bucket[] {
   return groups.filter(group => group.body.length > 0);
 }
 
-const FULL_BUCKETS = SCENES.map((scene, i) => buildBuckets(scene, TREES[i].shape, LEAVES));
+const fullBucketsCache: (Bucket[] | undefined)[] = Array(TREES.length);
+function getFullBuckets(index: number, scene: Scene, shape: Shape) {
+  return (fullBucketsCache[index] ??= buildBuckets(scene, shape, LEAVES));
+}
 
 const MESSAGES = [
   '¡Mira cómo brillan mis hojas!',
@@ -249,9 +255,12 @@ export default function ArbolMistico({ balance, onRefresh }: { balance: number; 
   const flash = useSharedValue(0);
   const bob = useSharedValue(0);
   const shownN = animatedN;
-  const scene = SCENES[shownLevel - 1];
-  const tree = TREES[shownLevel - 1];
-  const buckets = useMemo(() => shownN === LEAVES ? FULL_BUCKETS[shownLevel - 1] : buildBuckets(scene, tree.shape, shownN), [scene, tree.shape, shownLevel, shownN]);
+  const sceneIndex = shownLevel - 1;
+  const scene = getScene(sceneIndex);
+  const tree = TREES[sceneIndex];
+  const buckets = useMemo(() => shownN === LEAVES
+    ? getFullBuckets(sceneIndex, scene, tree.shape)
+    : buildBuckets(scene, tree.shape, shownN), [scene, tree.shape, sceneIndex, shownN]);
 
   useEffect(() => {
     bob.value = withRepeat(withTiming(1, { duration: 4600, easing: Easing.inOut(Easing.sin) }), -1, true);

@@ -13,11 +13,16 @@ async function notify(title: string, body: string) {
 export async function checkBudgetAlerts(budgets: Budget[], transactions: Transaction[], formatAmount: (amount: number) => string = money) {
   const now = new Date();
   const month = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+  // Accumulate the month totals in one pass instead of scanning the whole list
+  // once per budget.
+  const spentByCategory = new Map<string, number>();
+  for (const transaction of transactions) {
+    if (transaction.type !== 'expense' || !transaction.date.startsWith(month)) continue;
+    spentByCategory.set(transaction.category, (spentByCategory.get(transaction.category) ?? 0) + transaction.amount);
+  }
   for (const budget of budgets) {
     if (budget.month !== month || budget.limit_amount <= 0) continue;
-    const spent = transactions
-      .filter(item => item.type === 'expense' && item.category === budget.category && item.date.startsWith(month))
-      .reduce((sum, item) => sum + item.amount, 0);
+    const spent = spentByCategory.get(budget.category) ?? 0;
     const ratio = spent / budget.limit_amount;
     if (ratio < 0.8) continue;
 
