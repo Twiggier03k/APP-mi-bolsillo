@@ -48,24 +48,43 @@ async function db() {
 }
 const dateAtMonth = (year: number, month: number, day: number) => `${year}-${String(month + 1).padStart(2, '0')}-${String(Math.min(day, new Date(year, month + 1, 0).getDate())).padStart(2, '0')}`;
 let recurringSync: Promise<void> | undefined;
+let recurringSyncDay: string | undefined;
+let recurringSyncGeneration = 0;
 async function syncRecurringTransactions(database: SQLite.SQLiteDatabase) {
-  if (recurringSync) return recurringSync;
-  recurringSync = syncRecurringTransactionsOnce(database);
-  try { await recurringSync; } finally { recurringSync = undefined; }
+  const today = new Date();
+  const dayKey = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+  while (recurringSyncDay !== dayKey) {
+    if (!recurringSync) {
+      const generation = recurringSyncGeneration;
+      recurringSync = syncRecurringTransactionsOnce(database, today).then(() => {
+        if (generation === recurringSyncGeneration) recurringSyncDay = dayKey;
+      });
+    }
+    const pendingSync = recurringSync;
+    try { await pendingSync; } finally {
+      if (recurringSync === pendingSync) recurringSync = undefined;
+    }
+  }
 }
-async function syncRecurringTransactionsOnce(database: SQLite.SQLiteDatabase) {
-  const current = new Date();
+async function syncRecurringTransactionsOnce(database: SQLite.SQLiteDatabase, current: Date) {
   const throughMonth = current.getFullYear() * 12 + current.getMonth();
   const rules = await database.getAllAsync<RecurringTransaction>('SELECT * FROM recurring_transactions WHERE active=1');
+  if (rules.length === 0) return;
+  const [savedRates, existingOccurrences] = await Promise.all([
+    database.getAllAsync<{ currency: string; rate: number }>('SELECT currency,rate FROM exchange_rates'),
+    database.getAllAsync<{ recurring_id: number; month: string }>('SELECT o.recurring_id,o.month FROM recurring_occurrences o INNER JOIN recurring_transactions r ON r.id=o.recurring_id WHERE r.active=1'),
+  ]);
+  const rates = new Map(savedRates.map(item => [item.currency, item.rate]));
+  const occurrenceKeys = new Set(existingOccurrences.map(item => `${item.recurring_id}:${item.month}`));
   await database.withTransactionAsync(async () => {
     for (const rule of rules) {
       const start = new Date(`${rule.start_date}T00:00:00`);
       const firstMonth = start.getFullYear() * 12 + start.getMonth();
       const firstDay = start.getDate();
-      const currencyRate = rule.currency === 'MXN' ? undefined : await database.getFirstAsync<{ rate: number }>('SELECT rate FROM exchange_rates WHERE currency=?', rule.currency);
+      const currencyRate = rule.currency === 'MXN' ? undefined : rates.get(rule.currency);
       const fractionalDigits = new Intl.NumberFormat('es-MX', { style: 'currency', currency: rule.currency }).resolvedOptions().maximumFractionDigits ?? 2;
-      const recurringAmount = currencyRate && currencyRate.rate > 0
-        ? Math.round((rule.original_amount / (10 ** fractionalDigits)) / currencyRate.rate * 100)
+      const recurringAmount = currencyRate && currencyRate > 0
+        ? Math.round((rule.original_amount / (10 ** fractionalDigits)) / currencyRate * 100)
         : rule.amount;
       for (let index = firstMonth; index <= throughMonth; index++) {
         const year = Math.floor(index / 12);
@@ -73,11 +92,14 @@ async function syncRecurringTransactionsOnce(database: SQLite.SQLiteDatabase) {
         const occurrenceMonth = `${year}-${String(month + 1).padStart(2, '0')}`;
         const date = dateAtMonth(year, month, firstDay);
         if (date > `${current.getFullYear()}-${String(current.getMonth() + 1).padStart(2, '0')}-${String(current.getDate()).padStart(2, '0')}`) continue;
-        const exists = await database.getFirstAsync<{ found: number }>('SELECT 1 AS found FROM recurring_occurrences WHERE recurring_id=? AND month=?', rule.id, occurrenceMonth);
-        if (exists) continue;
+        const occurrenceKey = `${rule.id}:${occurrenceMonth}`;
+        if (occurrenceKeys.has(occurrenceKey)) continue;
         const result = await database.runAsync('INSERT OR IGNORE INTO transactions(type,amount,category,description,date,recurring_id,recurring_month,currency,original_amount) VALUES(?,?,?,?,?,?,?,?,?)', rule.type, recurringAmount, rule.category, rule.description, date, rule.id, occurrenceMonth, rule.currency, rule.original_amount);
         const insertedId = result.changes ? result.lastInsertRowId : await database.getFirstAsync<{ id: number }>('SELECT id FROM transactions WHERE recurring_id=? AND recurring_month=?', rule.id, occurrenceMonth).then(row => row?.id ?? 0);
-        if (insertedId) await database.runAsync('INSERT OR IGNORE INTO recurring_occurrences(recurring_id,month,transaction_id) VALUES(?,?,?)', rule.id, occurrenceMonth, insertedId);
+        if (insertedId) {
+          await database.runAsync('INSERT OR IGNORE INTO recurring_occurrences(recurring_id,month,transaction_id) VALUES(?,?,?)', rule.id, occurrenceMonth, insertedId);
+          occurrenceKeys.add(occurrenceKey);
+        }
       }
     }
   });
@@ -124,6 +146,8 @@ export async function saveBudget(value: Omit<Budget, 'id'>, id?: number) {
 export async function deleteBudget(id: number) { await (await db()).runAsync('DELETE FROM budgets WHERE id=?', id); }
 export async function saveRecurringTransaction(value: Omit<RecurringTransaction, 'id' | 'active'>) {
   await (await db()).runAsync('INSERT INTO recurring_transactions(type,amount,original_amount,currency,category,description,start_date) VALUES(?,?,?,?,?,?,?)', value.type, value.amount, value.original_amount, value.currency, value.category, value.description, value.start_date);
+  recurringSyncGeneration += 1;
+  recurringSyncDay = undefined;
 }
 export async function listRecurringTransactions() {
   return (await (await db()).getAllAsync<RecurringTransaction>('SELECT * FROM recurring_transactions WHERE active=1 ORDER BY start_date DESC, id DESC')) as RecurringTransaction[];

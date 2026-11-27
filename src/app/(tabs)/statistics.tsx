@@ -1,6 +1,6 @@
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { useFocusEffect } from 'expo-router';
-import { useCallback, useContext, useEffect, useState } from 'react';
+import { useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import Animated, { Easing, useAnimatedStyle, useSharedValue, withDelay, withTiming } from 'react-native-reanimated';
 import { C } from '@/constants/theme';
@@ -20,23 +20,40 @@ export default function Statistics() {
   useFocusEffect(useCallback(() => { refreshTransactionsCache().then(setRows).catch(() => {}); }, []));
 
   const key = monthKey(selectedMonth);
-  const current = rows.filter(t => t.date.startsWith(key));
-  const income = current.filter(t => t.type === 'income').reduce((a, t) => a + t.amount, 0);
-  const expense = current.filter(t => t.type === 'expense').reduce((a, t) => a + t.amount, 0);
-  const chart = Array.from({ length: 6 }, (_, i) => {
-    const date = new Date(selectedMonth.getFullYear(), selectedMonth.getMonth() - 5 + i, 1);
-    const keyForMonth = monthKey(date);
-    const records = rows.filter(t => t.date.startsWith(keyForMonth));
-    return {
-      label: date.toLocaleDateString('es-MX', { month: 'short' }),
-      income: records.filter(t => t.type === 'income').reduce((a, t) => a + t.amount, 0),
-      expense: records.filter(t => t.type === 'expense').reduce((a, t) => a + t.amount, 0),
-    };
-  });
+  const { income, expense, chart, categories } = useMemo(() => {
+    const monthlyTotals = new Map<string, { income: number; expense: number }>();
+    const categoryTotals = new Map<string, number>();
+    let income = 0;
+    let expense = 0;
+    for (const transaction of rows) {
+      const transactionMonth = transaction.date.slice(0, 7);
+      let total = monthlyTotals.get(transactionMonth);
+      if (!total) {
+        total = { income: 0, expense: 0 };
+        monthlyTotals.set(transactionMonth, total);
+      }
+      if (transaction.type === 'income') total.income += transaction.amount;
+      else total.expense += transaction.amount;
+      if (transactionMonth !== key) continue;
+      if (transaction.type === 'income') income += transaction.amount;
+      else {
+        expense += transaction.amount;
+        categoryTotals.set(transaction.category, (categoryTotals.get(transaction.category) ?? 0) + transaction.amount);
+      }
+    }
+    const chart = Array.from({ length: 6 }, (_, index) => {
+      const date = new Date(selectedMonth.getFullYear(), selectedMonth.getMonth() - 5 + index, 1);
+      const total = monthlyTotals.get(monthKey(date));
+      return {
+        label: date.toLocaleDateString('es-MX', { month: 'short' }),
+        income: total?.income ?? 0,
+        expense: total?.expense ?? 0,
+      };
+    });
+    const categories = [...categoryTotals.entries()].sort((a, b) => b[1] - a[1]);
+    return { income, expense, chart, categories };
+  }, [key, rows, selectedMonth]);
   const max = Math.max(1, ...chart.flatMap(item => [item.income, item.expense]));
-  const categoryTotals = new Map<string, number>();
-  current.filter(t => t.type === 'expense').forEach(t => categoryTotals.set(t.category, (categoryTotals.get(t.category) ?? 0) + t.amount));
-  const categories = [...categoryTotals.entries()].sort((a, b) => b[1] - a[1]);
   const changeMonth = (amount: number) => setSelectedMonth(date => new Date(date.getFullYear(), date.getMonth() + amount, 1));
 
   return <Page>

@@ -1,6 +1,6 @@
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { router, useFocusEffect } from 'expo-router';
-import { useCallback, useContext, useState } from 'react';
+import { useCallback, useContext, useMemo, useState } from 'react';
 import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import { C } from '@/constants/theme';
 import { Budget, deleteBudget, Transaction } from '@/database';
@@ -29,15 +29,21 @@ export default function Budgets() {
   const date = new Date();
   const month = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
   const monthName = date.toLocaleDateString('es-MX', { month: 'long' });
-  const rows = budgets.filter(budget => budget.month === month);
+  const rows = useMemo(() => budgets.filter(budget => budget.month === month), [budgets, month]);
+  const spentByCategory = useMemo(() => {
+    const totals = new Map<string, number>();
+    for (const transaction of transactions) {
+      if (transaction.type !== 'expense' || !transaction.date.startsWith(month)) continue;
+      totals.set(transaction.category, (totals.get(transaction.category) ?? 0) + transaction.amount);
+    }
+    return totals;
+  }, [month, transactions]);
   const totalLimit = rows.reduce((sum, budget) => sum + budget.limit_amount, 0);
-  const totalSpent = rows.reduce((sum, budget) => sum + transactions
-    .filter(item => item.type === 'expense' && item.category === budget.category && item.date.startsWith(month))
-    .reduce((subtotal, item) => subtotal + item.amount, 0), 0);
-  const budgetProgress = rows.map(budget => {
-    const spent = transactions.filter(item => item.type === 'expense' && item.category === budget.category && item.date.startsWith(month)).reduce((sum, item) => sum + item.amount, 0);
+  const totalSpent = rows.reduce((sum, budget) => sum + (spentByCategory.get(budget.category) ?? 0), 0);
+  const budgetProgress = useMemo(() => rows.map(budget => {
+    const spent = spentByCategory.get(budget.category) ?? 0;
     return { budget, spent, ratio: spent / budget.limit_amount };
-  }).sort((left, right) => right.ratio - left.ratio);
+  }).sort((left, right) => right.ratio - left.ratio), [rows, spentByCategory]);
   const highestBudget = budgetProgress[0];
   const statusMessage = highestBudget
     ? highestBudget.ratio >= 1
@@ -56,7 +62,7 @@ export default function Budgets() {
     {rows.length === 0
       ? <Panel><Text style={ui.muted}>Todavía no hay presupuestos para este mes. Crea uno para empezar.</Text></Panel>
       : rows.map(budget => {
-        const spent = transactions.filter(item => item.type === 'expense' && item.category === budget.category && item.date.startsWith(month)).reduce((sum, item) => sum + item.amount, 0);
+        const spent = spentByCategory.get(budget.category) ?? 0;
         const progress = spent / budget.limit_amount;
         const color = progress >= 1 ? C.coral : progress >= 0.8 ? C.warning : C.green;
         return <Panel key={budget.id} style={styles.budgetCard}>

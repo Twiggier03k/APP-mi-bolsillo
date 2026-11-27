@@ -1,7 +1,7 @@
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { BlurView } from 'expo-blur';
 import { router, usePathname } from 'expo-router';
-import { PropsWithChildren, ReactNode, useContext, useEffect, useState } from 'react';
+import { memo, PropsWithChildren, ReactNode, useContext, useEffect, useState } from 'react';
 import { Image, LayoutChangeEvent, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import Animated, { useAnimatedStyle, useSharedValue, withSequence, withSpring, withTiming } from 'react-native-reanimated';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -29,7 +29,7 @@ export function Page({ children, scroll = true }: PropsWithChildren<{ scroll?: b
   );
 }
 
-export function AppHeader() {
+export const AppHeader = memo(function AppHeader() {
   const { account } = useAuth();
   const [unreadNotifications, setUnreadNotifications] = useState(0);
   useEffect(() => {
@@ -54,7 +54,7 @@ export function AppHeader() {
       {account?.avatarUri ? <Image source={{ uri: account.avatarUri }} style={s.avatarImage} /> : <Text style={s.avatarText}>{account?.name.trim().charAt(0).toUpperCase() || 'M'}</Text>}
     </Pressable>
   </View>;
-}
+});
 
 export function Title({ children, right }: PropsWithChildren<{ right?: ReactNode }>) {
   return <View style={s.titleRow}><Text style={s.title}>{children}</Text>{right}</View>;

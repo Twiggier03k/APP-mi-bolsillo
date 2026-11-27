@@ -41,3 +41,9 @@ example
 # generated native folders
 /ios
 /android
+
+# Archivos privados y respaldos temporales
+.env
+.env.*
+!.env.example
+errores/

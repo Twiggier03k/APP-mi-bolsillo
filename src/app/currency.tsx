@@ -3,10 +3,11 @@ import { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { C } from '@/constants/theme';
 import { Page, Panel, Title, ui } from '@/components/finance-ui';
-import { CURRENCIES, CurrencyCode, useCurrency } from '@/services/currency-context';
+import { CURRENCIES, CurrencyCode, useCurrency, useCurrencyRefreshing } from '@/services/currency-context';
 
 export default function CurrencyScreen() {
-  const { currency, rates, rateDate, refreshing, setCurrency, refreshRates } = useCurrency();
+  const { currency, rates, rateDate, setCurrency, refreshRates } = useCurrency();
+  const refreshing = useCurrencyRefreshing();
   const [error, setError] = useState('');
   const update = async () => {
     setError('');

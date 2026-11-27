@@ -1,6 +1,6 @@
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { router, useFocusEffect } from 'expo-router';
-import { useCallback, useContext, useSyncExternalStore, useState } from 'react';
+import { useCallback, useContext, useMemo, useSyncExternalStore, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { C } from '@/constants/theme';
 import { Transaction, Budget, getSetting } from '@/database';
@@ -47,16 +47,29 @@ export default function HomeScreen() {
   const today = useSyncExternalStore(subscribeDate, getToday, getServerToday);
   const month = useSyncExternalStore(subscribeDate, getMonth, getServerMonth);
   const weekStartKey = useSyncExternalStore(subscribeDate, getWeekStart, getServerToday);
-  const monthRows = transactions.filter(t => t.date.startsWith(month));
-  const income = monthRows.filter(t => t.type === 'income').reduce((a, t) => a + t.amount, 0);
-  const expense = monthRows.filter(t => t.type === 'expense').reduce((a, t) => a + t.amount, 0);
-  const balance = openingBalance + transactions.reduce((a, t) => a + (t.type === 'income' ? t.amount : -t.amount), 0);
-  const summaryRows = transactions.filter(t => summaryPeriod === 'Día'
-    ? t.date === today
-    : summaryPeriod === 'Semana'
-      ? t.date >= weekStartKey && t.date <= today
-      : t.date.startsWith(month));
-  const summaryExpense = summaryRows.filter(t => t.type === 'expense').reduce((a, t) => a + t.amount, 0);
+  const { monthRows, income, expense, balance, summaryExpense } = useMemo(() => {
+    const monthRows: Transaction[] = [];
+    let income = 0;
+    let expense = 0;
+    let balance = openingBalance;
+    let summaryExpense = 0;
+    for (const transaction of transactions) {
+      const inMonth = transaction.date.startsWith(month);
+      if (inMonth) {
+        monthRows.push(transaction);
+        if (transaction.type === 'income') income += transaction.amount;
+        else expense += transaction.amount;
+      }
+      balance += transaction.type === 'income' ? transaction.amount : -transaction.amount;
+      const inSummary = summaryPeriod === 'Día'
+        ? transaction.date === today
+        : summaryPeriod === 'Semana'
+          ? transaction.date >= weekStartKey && transaction.date <= today
+          : inMonth;
+      if (inSummary && transaction.type === 'expense') summaryExpense += transaction.amount;
+    }
+    return { monthRows, income, expense, balance, summaryExpense };
+  }, [month, openingBalance, summaryPeriod, today, transactions, weekStartKey]);
   const openTab = (path: TabPath) => {
     if (navigateToTab) navigateToTab(path);
     else router.push(path as never);

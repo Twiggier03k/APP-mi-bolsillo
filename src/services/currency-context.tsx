@@ -15,7 +15,6 @@ type CurrencyContextValue = {
   currency: CurrencyCode;
   rates: Record<string, number>;
   rateDate: string;
-  refreshing: boolean;
   setCurrency: (currency: CurrencyCode) => Promise<void>;
   refreshRates: () => Promise<Record<string, number>>;
   toBaseMinor: (majorAmount: number, currency: CurrencyCode) => number;
@@ -25,6 +24,16 @@ type CurrencyContextValue = {
   formatOriginal: (minorAmount: number, currency: CurrencyCode | string) => string;
 };
 const CurrencyContext = createContext<CurrencyContextValue | null>(null);
+const CurrencyRefreshingContext = createContext<boolean | null>(null);
+const numberFormatters = new Map<string, Intl.NumberFormat>();
+function getCurrencyFormatter(code: string) {
+  let formatter = numberFormatters.get(code);
+  if (!formatter) {
+    formatter = new Intl.NumberFormat('es-MX', { style: 'currency', currency: code });
+    numberFormatters.set(code, formatter);
+  }
+  return formatter;
+}
 const rateUrl = `https://api.frankfurter.dev/v2/rates?base=MXN&quotes=${CURRENCIES.filter(item => item.code !== 'MXN').map(item => item.code).join(',')}`;
 
 export function CurrencyProvider({ children }: PropsWithChildren) {
@@ -77,26 +86,34 @@ export function CurrencyProvider({ children }: PropsWithChildren) {
   }, [rates]);
 
   const value = useMemo<CurrencyContextValue>(() => {
-    const fractionDigits = (code: string) => new Intl.NumberFormat('es-MX', { style: 'currency', currency: code }).resolvedOptions().maximumFractionDigits ?? 2;
+    const fractionDigits = (code: string) => getCurrencyFormatter(code).resolvedOptions().maximumFractionDigits ?? 2;
     const minorUnits = (code: CurrencyCode) => 10 ** fractionDigits(code);
     return {
-      currency, rates, rateDate, refreshing, setCurrency, refreshRates, minorUnits,
+      currency, rates, rateDate, setCurrency, refreshRates, minorUnits,
       toBaseMinor: (majorAmount, code) => {
         const rate = code === 'MXN' ? 1 : rates[code];
         if (!rate) throw new Error(`No hay tipo de cambio disponible para ${code}.`);
         return Math.round(majorAmount / rate * 100);
       },
       fromBaseMajor: baseMinor => baseMinor / 100 * (currency === 'MXN' ? 1 : (rates[currency] ?? 1)),
-      formatBase: baseMinor => new Intl.NumberFormat('es-MX', { style: 'currency', currency }).format(baseMinor / 100 * (currency === 'MXN' ? 1 : (rates[currency] ?? 1))),
-      formatOriginal: (minorAmount, code) => new Intl.NumberFormat('es-MX', { style: 'currency', currency: code }).format(minorAmount / (10 ** fractionDigits(code))),
+      formatBase: baseMinor => getCurrencyFormatter(currency).format(baseMinor / 100 * (currency === 'MXN' ? 1 : (rates[currency] ?? 1))),
+      formatOriginal: (minorAmount, code) => getCurrencyFormatter(code).format(minorAmount / (10 ** fractionDigits(code))),
     };
-  }, [currency, rateDate, rates, refreshing, refreshRates, setCurrency]);
+  }, [currency, rateDate, rates, refreshRates, setCurrency]);
 
-  return <CurrencyContext.Provider value={value}>{children}</CurrencyContext.Provider>;
+  return <CurrencyContext.Provider value={value}>
+    <CurrencyRefreshingContext.Provider value={refreshing}>{children}</CurrencyRefreshingContext.Provider>
+  </CurrencyContext.Provider>;
 }
 
 export function useCurrency() {
   const value = useContext(CurrencyContext);
   if (!value) throw new Error('useCurrency debe usarse dentro de CurrencyProvider.');
+  return value;
+}
+
+export function useCurrencyRefreshing() {
+  const value = useContext(CurrencyRefreshingContext);
+  if (value === null) throw new Error('useCurrencyRefreshing debe usarse dentro de CurrencyProvider.');
   return value;
 }

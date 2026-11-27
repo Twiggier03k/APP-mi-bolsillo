@@ -1,7 +1,7 @@
 import { MaterialCommunityIcons } from '@expo/vector-icons';
 import { BlurView } from 'expo-blur';
 import { usePathname } from 'expo-router';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import { LayoutChangeEvent, Pressable, StyleSheet, Text, useWindowDimensions, View } from 'react-native';
 import Animated, {
@@ -29,7 +29,7 @@ const TABS = [
   { path: '/budgets', label: 'Presupuestos', icon: 'percent-outline' },
   { path: '/statistics', label: 'Estadísticas', icon: 'chart-bar' },
 ] as const;
-const SCREENS = [Home, History, Budgets, Statistics] as const;
+const SCREENS = [memo(Home), memo(History), memo(Budgets), memo(Statistics)] as const;
 const N = TABS.length;
 const PAD = 5;
 const PARALLAX = 0.3;
@@ -59,8 +59,27 @@ export default function TabsPager() {
   const goal = useSharedValue(Math.max(active, 0));
   const start = useSharedValue(0);
   const selectedIndex = useSharedValue(Math.max(active, 0));
+  const previousPosition = useSharedValue(Math.max(active, 0));
+  const velocity = useSharedValue(0);
+  const frameCallback = useFrameCallback(useCallback(frame => {
+    'worklet';
+    const deltaSeconds = (frame.timeSincePreviousFrame ?? 16) / 1000;
+    if (deltaSeconds > 0) {
+      velocity.set((pos.get() - previousPosition.get()) / deltaSeconds);
+      previousPosition.set(pos.get());
+    }
+  }, [pos, previousPosition, velocity]), false);
   const [selectedPage, setSelectedPage] = useState(() => Math.max(active, 0));
   const previousPathname = useRef(pathname);
+
+  const startMotionTracking = useCallback(() => {
+    previousPosition.set(pos.get());
+    if (!frameCallback.isActive) frameCallback.setActive(true);
+  }, [frameCallback, pos, previousPosition]);
+  const stopMotionTracking = useCallback(() => {
+    if (frameCallback.isActive) frameCallback.setActive(false);
+    velocity.set(0);
+  }, [frameCallback, velocity]);
 
   const markTabSelected = useCallback((target: number) => {
     setSelectedPage(target);
@@ -71,13 +90,18 @@ export default function TabsPager() {
   const selectTab = useCallback((path: TabPath) => {
     const target = TABS.findIndex(tab => tab.path === path);
     if (target < 0) return;
+    startMotionTracking();
     selectedIndex.set(target);
     goal.set(target);
     cancelAnimation(pos);
     pos.set(withSpring(target, SPRING, finished => {
-      if (finished) runOnJS(markTabSelected)(target);
+      if (finished) {
+        velocity.set(0);
+        runOnJS(stopMotionTracking)();
+        runOnJS(markTabSelected)(target);
+      }
     }));
-  }, [goal, markTabSelected, pos, selectedIndex]);
+  }, [goal, markTabSelected, pos, selectedIndex, startMotionTracking, stopMotionTracking, velocity]);
 
   useEffect(() => {
     return registerTabNavigation(selectTab);
@@ -95,17 +119,22 @@ export default function TabsPager() {
     .failOffsetY([-14, 14])
     .onStart(event => {
       cancelAnimation(pos);
+      runOnJS(startMotionTracking)();
       start.set(pos.get() + event.translationX / width);
     })
     .onUpdate(event => {
       pos.set(rubberBand(start.get() - event.translationX / width));
     })
     .onEnd(event => {
-      const velocity = -event.velocityX / width;
-      const target = clampIndex(Math.round(pos.get() + velocity * 0.18));
+      const velocityInPages = -event.velocityX / width;
+      const target = clampIndex(Math.round(pos.get() + velocityInPages * 0.18));
       goal.set(target);
-      pos.set(withSpring(target, { ...SPRING, velocity }, finished => {
-        if (finished) runOnJS(markTabSelected)(target);
+      pos.set(withSpring(target, { ...SPRING, velocity: velocityInPages }, finished => {
+        if (finished) {
+          velocity.set(0);
+          runOnJS(stopMotionTracking)();
+          runOnJS(markTabSelected)(target);
+        }
       }));
     });
 
@@ -120,7 +149,7 @@ export default function TabsPager() {
           ))}
         </View>
       </GestureDetector>
-      <PagerBar pos={pos} onSelectTab={selectTab} onTabSettled={markTabSelected} />
+      <PagerBar pos={pos} velocity={velocity} onMotionStart={startMotionTracking} onMotionEnd={stopMotionTracking} onSelectTab={selectTab} onTabSettled={markTabSelected} />
     </View>
   );
 }
@@ -162,12 +191,10 @@ function PagerPage({ index, pos, width, children, navigateToTab, isActive }: { i
   );
 }
 
-function PagerBar({ pos, onSelectTab, onTabSettled }: { pos: SharedValue<number>; onSelectTab: (path: TabPath) => void; onTabSettled: (index: number) => void }) {
+function PagerBar({ pos, velocity, onMotionStart, onMotionEnd, onSelectTab, onTabSettled }: { pos: SharedValue<number>; velocity: SharedValue<number>; onMotionStart: () => void; onMotionEnd: () => void; onSelectTab: (path: TabPath) => void; onTabSettled: (index: number) => void }) {
   const insets = useSafeAreaInsets();
   const itemW = useSharedValue(0);
   const press = useSharedValue(1);
-  const previous = useSharedValue(0);
-  const velocity = useSharedValue(0);
   const dragStart = useSharedValue(0);
   const touchStartX = useSharedValue(0);
   const [current, setCurrent] = useState(() => Math.round(pos.get()));
@@ -177,6 +204,7 @@ function PagerBar({ pos, onSelectTab, onTabSettled }: { pos: SharedValue<number>
     .failOffsetY([-12, 12])
     .onStart(event => {
       cancelAnimation(pos);
+      runOnJS(onMotionStart)();
       dragStart.set(pos.get());
       touchStartX.set(event.x);
     })
@@ -189,17 +217,13 @@ function PagerBar({ pos, onSelectTab, onTabSettled }: { pos: SharedValue<number>
       const velocityInTabs = width > 0 ? event.velocityX / width : 0;
       const target = clampIndex(Math.round(pos.get() + velocityInTabs * 0.18));
       pos.set(withSpring(target, { ...SPRING, velocity: velocityInTabs }, finished => {
-        if (finished) runOnJS(onTabSettled)(target);
+        if (finished) {
+          velocity.set(0);
+          runOnJS(onMotionEnd)();
+          runOnJS(onTabSettled)(target);
+        }
       }));
     });
-
-  useFrameCallback(frame => {
-    const deltaSeconds = (frame.timeSincePreviousFrame ?? 16) / 1000;
-    if (deltaSeconds > 0) {
-      velocity.set((pos.get() - previous.get()) / deltaSeconds);
-      previous.set(pos.get());
-    }
-  });
 
   useAnimatedReaction(
     () => Math.round(clampIndex(pos.get())),
