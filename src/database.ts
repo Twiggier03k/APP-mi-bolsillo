@@ -11,14 +11,15 @@ export const DEFAULT_CATEGORIES: Record<Kind, string[]> = {
   expense: ['Comida', 'Transporte', 'Salud', 'Ocio', 'Hogar', 'Educación', 'Mascotas', 'Ropa', 'Suscripciones', 'Servicios', 'Deudas', 'Otros'],
   income: ['Salario', 'Freelance', 'Ventas', 'Regalos', 'Otros'],
 };
+const SCHEMA_VERSION = 1;
 let dbPromise: Promise<SQLite.SQLiteDatabase> | undefined;
 
-async function db() {
-  if (!dbPromise) dbPromise = (async () => {
-    const database = await SQLite.openDatabaseAsync('mi-bolsillo.db');
-    await database.execAsync(`PRAGMA journal_mode = WAL;
-      CREATE TABLE IF NOT EXISTS transactions (id INTEGER PRIMARY KEY AUTOINCREMENT, type TEXT NOT NULL, amount INTEGER NOT NULL, category TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', date TEXT NOT NULL);
-      CREATE TABLE IF NOT EXISTS recurring_transactions (id INTEGER PRIMARY KEY AUTOINCREMENT, type TEXT NOT NULL, amount INTEGER NOT NULL, category TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', start_date TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1);
+async function migrate(database: SQLite.SQLiteDatabase) {
+  // Journal mode cannot be changed from inside a transaction.
+  await database.execAsync('PRAGMA journal_mode = WAL;');
+  await database.withTransactionAsync(async () => {
+    await database.execAsync(`CREATE TABLE IF NOT EXISTS transactions (id INTEGER PRIMARY KEY AUTOINCREMENT, type TEXT NOT NULL, amount INTEGER NOT NULL, category TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', date TEXT NOT NULL, recurring_id INTEGER, recurring_month TEXT, deleted_at TEXT, currency TEXT NOT NULL DEFAULT 'MXN', original_amount INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE IF NOT EXISTS recurring_transactions (id INTEGER PRIMARY KEY AUTOINCREMENT, type TEXT NOT NULL, amount INTEGER NOT NULL, category TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', start_date TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1, currency TEXT NOT NULL DEFAULT 'MXN', original_amount INTEGER NOT NULL DEFAULT 0);
       CREATE TABLE IF NOT EXISTS recurring_occurrences (recurring_id INTEGER NOT NULL, month TEXT NOT NULL, transaction_id INTEGER NOT NULL, UNIQUE(recurring_id, month));
       CREATE TABLE IF NOT EXISTS budget_alerts (budget_id INTEGER NOT NULL, month TEXT NOT NULL, threshold INTEGER NOT NULL, notified_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, UNIQUE(budget_id, month, threshold));
       CREATE TABLE IF NOT EXISTS budgets (id INTEGER PRIMARY KEY AUTOINCREMENT, category TEXT NOT NULL, limit_amount INTEGER NOT NULL, month TEXT NOT NULL, UNIQUE(category, month));
@@ -26,22 +27,45 @@ async function db() {
       CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS app_notifications (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, body TEXT NOT NULL, created_at TEXT NOT NULL, read_at TEXT);
       CREATE TABLE IF NOT EXISTS exchange_rates (currency TEXT PRIMARY KEY, rate REAL NOT NULL, date TEXT NOT NULL);`);
+
     const columns = await database.getAllAsync<{ name: string }>('PRAGMA table_info(transactions)');
-    if (!columns.some(column => column.name === 'recurring_id')) await database.execAsync('ALTER TABLE transactions ADD COLUMN recurring_id INTEGER');
-    if (!columns.some(column => column.name === 'recurring_month')) await database.execAsync('ALTER TABLE transactions ADD COLUMN recurring_month TEXT');
-    if (!columns.some(column => column.name === 'deleted_at')) await database.execAsync('ALTER TABLE transactions ADD COLUMN deleted_at TEXT');
-    if (!columns.some(column => column.name === 'currency')) await database.execAsync("ALTER TABLE transactions ADD COLUMN currency TEXT NOT NULL DEFAULT 'MXN'");
-    if (!columns.some(column => column.name === 'original_amount')) await database.execAsync('ALTER TABLE transactions ADD COLUMN original_amount INTEGER NOT NULL DEFAULT 0');
-    await database.execAsync('UPDATE transactions SET original_amount=amount WHERE original_amount=0 AND amount<>0');
+    for (const [column, definition] of [
+      ['recurring_id', 'ALTER TABLE transactions ADD COLUMN recurring_id INTEGER'],
+      ['recurring_month', 'ALTER TABLE transactions ADD COLUMN recurring_month TEXT'],
+      ['deleted_at', 'ALTER TABLE transactions ADD COLUMN deleted_at TEXT'],
+      ['currency', "ALTER TABLE transactions ADD COLUMN currency TEXT NOT NULL DEFAULT 'MXN'"],
+      ['original_amount', 'ALTER TABLE transactions ADD COLUMN original_amount INTEGER NOT NULL DEFAULT 0'],
+    ] as const) {
+      if (!columns.some(item => item.name === column)) await database.execAsync(definition);
+    }
     const recurringColumns = await database.getAllAsync<{ name: string }>('PRAGMA table_info(recurring_transactions)');
-    if (!recurringColumns.some(column => column.name === 'currency')) await database.execAsync("ALTER TABLE recurring_transactions ADD COLUMN currency TEXT NOT NULL DEFAULT 'MXN'");
-    if (!recurringColumns.some(column => column.name === 'original_amount')) await database.execAsync('ALTER TABLE recurring_transactions ADD COLUMN original_amount INTEGER NOT NULL DEFAULT 0');
-    await database.execAsync('UPDATE recurring_transactions SET original_amount=amount WHERE original_amount=0 AND amount<>0');
+    for (const [column, definition] of [
+      ['currency', "ALTER TABLE recurring_transactions ADD COLUMN currency TEXT NOT NULL DEFAULT 'MXN'"],
+      ['original_amount', 'ALTER TABLE recurring_transactions ADD COLUMN original_amount INTEGER NOT NULL DEFAULT 0'],
+    ] as const) {
+      if (!recurringColumns.some(item => item.name === column)) await database.execAsync(definition);
+    }
+
+    // This backfill must run exactly once: on later launches original_amount is
+    // user data and a legitimate zero must never be replaced by amount.
+    const versionRow = await database.getFirstAsync<{ user_version: number }>('PRAGMA user_version');
+    if (!versionRow?.user_version) {
+      await database.execAsync('UPDATE transactions SET original_amount=amount WHERE original_amount=0 AND amount<>0');
+      await database.execAsync('UPDATE recurring_transactions SET original_amount=amount WHERE original_amount=0 AND amount<>0');
+      await database.execAsync(`PRAGMA user_version = ${SCHEMA_VERSION}`);
+    }
     await database.execAsync('CREATE UNIQUE INDEX IF NOT EXISTS transactions_recurring_month ON transactions(recurring_id, recurring_month) WHERE recurring_id IS NOT NULL');
     for (const kind of ['expense', 'income'] as const) {
       for (const name of DEFAULT_CATEGORIES[kind]) await database.runAsync('INSERT INTO categories(name,kind,is_default) VALUES(?,?,1) ON CONFLICT(name,kind) DO UPDATE SET is_default=1,active=1', name, kind);
     }
     await database.runAsync("INSERT OR IGNORE INTO exchange_rates(currency,rate,date) VALUES('MXN',1,'')");
+  });
+}
+
+async function db() {
+  if (!dbPromise) dbPromise = (async () => {
+    const database = await SQLite.openDatabaseAsync('mi-bolsillo.db');
+    await migrate(database);
     return database;
   })();
   return dbPromise;
@@ -50,21 +74,25 @@ const dateAtMonth = (year: number, month: number, day: number) => `${year}-${Str
 let recurringSync: Promise<void> | undefined;
 let recurringSyncDay: string | undefined;
 let recurringSyncGeneration = 0;
+function startRecurringSync(database: SQLite.SQLiteDatabase, current: Date, dayKey: string) {
+  const generation = recurringSyncGeneration;
+  const attempt = syncRecurringTransactionsOnce(database, current);
+  recurringSync = attempt;
+  void attempt.then(
+    () => { if (generation === recurringSyncGeneration) recurringSyncDay = dayKey; },
+    () => { if (generation === recurringSyncGeneration) recurringSyncDay = undefined; },
+  ).finally(() => { if (recurringSync === attempt) recurringSync = undefined; });
+  return attempt;
+}
+
 async function syncRecurringTransactions(database: SQLite.SQLiteDatabase) {
   const today = new Date();
   const dayKey = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
-  while (recurringSyncDay !== dayKey) {
-    if (!recurringSync) {
-      const generation = recurringSyncGeneration;
-      recurringSync = syncRecurringTransactionsOnce(database, today).then(() => {
-        if (generation === recurringSyncGeneration) recurringSyncDay = dayKey;
-      });
-    }
-    const pendingSync = recurringSync;
-    try { await pendingSync; } finally {
-      if (recurringSync === pendingSync) recurringSync = undefined;
-    }
-  }
+  if (recurringSyncDay === dayKey) return;
+  // One attempt per call, shared by concurrent callers. A rejected attempt
+  // leaves the day unset and propagates the error so the next refresh retries.
+  const pending = recurringSync ?? startRecurringSync(database, today, dayKey);
+  await pending;
 }
 async function syncRecurringTransactionsOnce(database: SQLite.SQLiteDatabase, current: Date) {
   const throughMonth = current.getFullYear() * 12 + current.getMonth();
@@ -148,6 +176,7 @@ export async function saveRecurringTransaction(value: Omit<RecurringTransaction,
   await (await db()).runAsync('INSERT INTO recurring_transactions(type,amount,original_amount,currency,category,description,start_date) VALUES(?,?,?,?,?,?,?)', value.type, value.amount, value.original_amount, value.currency, value.category, value.description, value.start_date);
   recurringSyncGeneration += 1;
   recurringSyncDay = undefined;
+  recurringSync = undefined;
 }
 export async function listRecurringTransactions() {
   return (await (await db()).getAllAsync<RecurringTransaction>('SELECT * FROM recurring_transactions WHERE active=1 ORDER BY start_date DESC, id DESC')) as RecurringTransaction[];
