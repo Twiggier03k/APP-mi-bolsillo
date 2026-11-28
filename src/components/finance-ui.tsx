@@ -11,8 +11,12 @@ import { requestTabNavigation } from '@/services/tab-navigation';
 import { getUnreadAppNotificationCount, subscribeToAppNotifications } from '@/services/app-notifications';
 import { useAuth } from '@/services/auth-context';
 
+let moneyFormatter: Intl.NumberFormat | undefined;
 export function money(cents: number) {
-  return `${new Intl.NumberFormat('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(cents / 100)} $`;
+  // Build the formatter once; constructing it per call is expensive and this is
+  // the default amount formatter for budget alerts.
+  moneyFormatter ??= new Intl.NumberFormat('es-MX', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  return `${moneyFormatter.format(cents / 100)} $`;
 }
 
 export function Page({ children, scroll = true }: PropsWithChildren<{ scroll?: boolean }>) {
@@ -23,7 +27,7 @@ export function Page({ children, scroll = true }: PropsWithChildren<{ scroll?: b
       <AppHeader />
       {scroll
         ? <ScrollView contentContainerStyle={s.content} showsVerticalScrollIndicator={false}>{children}</ScrollView>
-        : <View style={s.content}>{children}</View>}
+        : <View style={[s.content, s.fixedContent]}>{children}</View>}
       {!inPager && <BottomBar pathname={pathname} />}
     </SafeAreaView>
   );
@@ -174,6 +178,7 @@ const s = StyleSheet.create({
   brand: { fontSize: 16, color: C.text, fontWeight: '700' },
   headerIcon: { width: 38, height: 38, borderRadius: 19, backgroundColor: '#181818', alignItems: 'center', justifyContent: 'center', position: 'relative' }, notificationBadge: { position: 'absolute', top: -2, right: -2, minWidth: 17, height: 17, borderRadius: 9, paddingHorizontal: 3, alignItems: 'center', justifyContent: 'center', backgroundColor: C.coral, borderWidth: 1, borderColor: C.bg }, notificationBadgeText: { color: '#111', fontSize: 9, lineHeight: 12, fontWeight: '800' },
   content: { paddingHorizontal: 16, paddingTop: 14, paddingBottom: 108, gap: 14, width: '100%', maxWidth: 600, alignSelf: 'center' },
+  fixedContent: { flex: 1, paddingBottom: 0 },
   titleRow: { minHeight: 38, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 3 },
   title: { fontSize: 25, fontWeight: '700', color: C.text, letterSpacing: -0.7 },
   panel: { borderRadius: 17, backgroundColor: C.surface, padding: 16 },

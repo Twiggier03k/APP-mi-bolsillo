@@ -2,9 +2,9 @@ import { Panel } from '@/components/finance-ui';
 import { C } from '@/constants/theme';
 import { listTransactions, saveTransaction, softDeleteTransaction } from '@/database';
 import { useCurrency } from '@/services/currency-context';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Alert, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
-import ReAnimated, { Easing, useAnimatedProps, useAnimatedStyle, useSharedValue, withRepeat, withSequence, withTiming } from 'react-native-reanimated';
+import ReAnimated, { cancelAnimation, Easing, useAnimatedProps, useAnimatedStyle, useSharedValue, withRepeat, withSequence, withTiming } from 'react-native-reanimated';
 import { scheduleOnRN } from 'react-native-worklets';
 import Svg, { Circle, Defs, Ellipse, G, LinearGradient, Path, RadialGradient, Stop } from 'react-native-svg';
 
@@ -39,6 +39,7 @@ type Leaf = { x: number; y: number; rot: number; sc: number; color: string; buck
 type Branch = { d: string; width: number };
 type Scene = { leaves: Leaf[]; trunk: string; branches: Branch[]; sparks: { cx: number; cy: number; r: number; fill: string }[]; pal: [string, string, string] };
 type Bucket = { color: string; body: string; shine: string; vein: string };
+type LeafGeometry = { body: string; shine: string; vein: string };
 
 const TREES: TreeDef[] = [
   { name: 'Árbol del Tule', fact: 'Un ahuehuete de Oaxaca con uno de los troncos más anchos del mundo.', shape: 'leaf', scale: 1, ellipse: [300, 270, 230, 150], pal: ['#2f9e6a', '#8ed17f', '#e0e66a'], bw: 110, tw: 90, fy: 430, bg: 26, branches: 5, seed: 3 },
@@ -152,7 +153,10 @@ function makeScene(tree: TreeDef): Scene {
   return { leaves, trunk, branches, sparks, pal: tree.pal };
 }
 
-const SCENES = TREES.map(makeScene);
+const sceneCache: (Scene | undefined)[] = Array(TREES.length);
+function getScene(index: number) {
+  return (sceneCache[index] ??= makeScene(TREES[index]));
+}
 
 function shapePaths(shape: Shape, p: (x: number, y: number) => string) {
   switch (shape) {
@@ -186,22 +190,116 @@ function shapePaths(shape: Shape, p: (x: number, y: number) => string) {
 
 function buildBuckets(scene: Scene, shape: Shape, count: number): Bucket[] {
   const groups: Bucket[] = Array.from({ length: BUCKETS }, (_, i) => ({ color: scene.leaves[i]?.color ?? scene.pal[1], body: '', shine: '', vein: '' }));
-  for (const leaf of scene.leaves.slice(0, count)) {
-    const rad = (leaf.rot * Math.PI) / 180;
-    const a = Math.cos(rad) * leaf.sc;
-    const b = Math.sin(rad) * leaf.sc;
-    const p = (x: number, y: number) => `${(leaf.x + x * a - y * b).toFixed(1)},${(leaf.y + x * b + y * a).toFixed(1)}`;
-    const paths = shapePaths(shape, p);
+  let sceneShapes = leafGeometryCache.get(scene);
+  if (!sceneShapes) {
+    sceneShapes = new Map();
+    leafGeometryCache.set(scene, sceneShapes);
+  }
+  let leafGeometries = sceneShapes.get(shape);
+  if (!leafGeometries) {
+    leafGeometries = Array(scene.leaves.length);
+    sceneShapes.set(shape, leafGeometries);
+  }
+  for (let i = 0; i < count; i++) {
+    const leaf = scene.leaves[i];
+    let paths = leafGeometries[i];
+    if (!paths) {
+      const rad = (leaf.rot * Math.PI) / 180;
+      const a = Math.cos(rad) * leaf.sc;
+      const b = Math.sin(rad) * leaf.sc;
+      const p = (x: number, y: number) => `${(leaf.x + x * a - y * b).toFixed(1)},${(leaf.y + x * b + y * a).toFixed(1)}`;
+      const shapePathsForLeaf = shapePaths(shape, p);
+      paths = { body: shapePathsForLeaf.body, shine: shapePathsForLeaf.shine, vein: `M${p(0, -4)}L${p(0, -42)}` };
+      leafGeometries[i] = paths;
+    }
     const group = groups[leaf.bucket];
     group.color = leaf.color;
     group.body += paths.body;
     group.shine += paths.shine;
-    group.vein += `M${p(0, -4)}L${p(0, -42)}`;
+    group.vein += paths.vein;
   }
   return groups.filter(group => group.body.length > 0);
 }
 
-const FULL_BUCKETS = SCENES.map((scene, i) => buildBuckets(scene, TREES[i].shape, LEAVES));
+const fullBucketsCache: (Bucket[] | undefined)[] = Array(TREES.length);
+const leafGeometryCache = new WeakMap<Scene, Map<Shape, (LeafGeometry | undefined)[]>>();
+const growingBucketsCache = new WeakMap<Scene, Map<number, Bucket[]>>();
+const MAX_CACHED_GROWTH_BUCKETS = 4;
+function getFullBuckets(index: number, scene: Scene, shape: Shape) {
+  return (fullBucketsCache[index] ??= buildBuckets(scene, shape, LEAVES));
+}
+
+function getGrowingBuckets(scene: Scene, shape: Shape, count: number) {
+  let cache = growingBucketsCache.get(scene);
+  if (!cache) {
+    cache = new Map();
+    growingBucketsCache.set(scene, cache);
+  }
+  const cached = cache.get(count);
+  if (cached) {
+    cache.delete(count);
+    cache.set(count, cached);
+    return cached;
+  }
+  const buckets = buildBuckets(scene, shape, count);
+  cache.set(count, buckets);
+  if (cache.size > MAX_CACHED_GROWTH_BUCKETS) {
+    const oldestCount = cache.keys().next().value;
+    if (oldestCount !== undefined) cache.delete(oldestCount);
+  }
+  return buckets;
+}
+
+const TreeDefinitions = memo(function TreeDefinitions({ palette }: { palette: TreeDef['pal'] }) {
+  return (
+    <Defs>
+      <RadialGradient id="mAura">
+        <Stop offset="0" stopColor={palette[2]} stopOpacity={0.45} />
+        <Stop offset="0.55" stopColor={palette[1]} stopOpacity={0.25} />
+        <Stop offset="1" stopColor={palette[0]} stopOpacity={0} />
+      </RadialGradient>
+      <RadialGradient id="mLight">
+        <Stop offset="0" stopColor="#fff" stopOpacity={0.9} />
+        <Stop offset="1" stopColor="#8fe9ff" stopOpacity={0} />
+      </RadialGradient>
+      <LinearGradient id="mHill" x1="0" x2="1">
+        <Stop offset="0" stopColor={palette[0]} />
+        <Stop offset="1" stopColor={palette[2]} />
+      </LinearGradient>
+      <LinearGradient id="mAurora" x1="0" y1="0" x2="1" y2="1">
+        <Stop offset="0" stopColor="#75ffd8" stopOpacity={0} />
+        <Stop offset="0.25" stopColor="#75ffd8" stopOpacity={0.2} />
+        <Stop offset="0.5" stopColor="#83baff" stopOpacity={0.24} />
+        <Stop offset="0.76" stopColor="#c879ff" stopOpacity={0.16} />
+        <Stop offset="1" stopColor="#75ffd8" stopOpacity={0} />
+      </LinearGradient>
+    </Defs>
+  );
+});
+
+const StaticTreeEnvironment = memo(function StaticTreeEnvironment({ scene }: { scene: Scene }) {
+  return (
+    <>
+      <G fill="none" stroke="#fff" strokeOpacity={0.18}>
+        <Circle cx="300" cy="235" r="262" strokeDasharray="3 10" />
+        <Circle cx="300" cy="235" r="285" strokeDasharray="1 16" />
+      </G>
+      {scene.sparks.map((spark, i) => <Circle key={i} cx={spark.cx} cy={spark.cy} r={spark.r} fill={spark.fill} opacity={0.72} />)}
+      <Ellipse cx="300" cy="618" rx="215" ry="38" fill="url(#mHill)" opacity={0.85} />
+    </>
+  );
+});
+
+const StaticTreeTrunk = memo(function StaticTreeTrunk({ scene }: { scene: Scene }) {
+  return (
+    <G fill="#161c4a" stroke="#161c4a" strokeLinecap="round" strokeLinejoin="round">
+      <Path d={scene.trunk} />
+      <G fill="none">
+        {scene.branches.map((branch, i) => <Path key={i} d={branch.d} strokeWidth={branch.width} />)}
+      </G>
+    </G>
+  );
+});
 
 const MESSAGES = [
   '¡Mira cómo brillan mis hojas!',
@@ -237,7 +335,7 @@ function FloatingAmount({ id, text, color, onDone }: { id: number; text: string;
   return <ReAnimated.View pointerEvents="none" style={[styles.floating, style]}><Text style={[styles.floatingText, { color }]}>{text}</Text></ReAnimated.View>;
 }
 
-export default function ArbolMistico({ balance, onRefresh }: { balance: number; onRefresh?: () => Promise<void> | void }) {
+export default function ArbolMistico({ balance, onRefresh, active = true }: { balance: number; onRefresh?: () => Promise<void> | void; active?: boolean }) {
   const { formatBase, currency, minorUnits, toBaseMinor } = useCurrency();
   const { level, n } = progressOf(balance);
   const [shownLevel, setShownLevel] = useState(level);
@@ -249,13 +347,21 @@ export default function ArbolMistico({ balance, onRefresh }: { balance: number; 
   const flash = useSharedValue(0);
   const bob = useSharedValue(0);
   const shownN = animatedN;
-  const scene = SCENES[shownLevel - 1];
-  const tree = TREES[shownLevel - 1];
-  const buckets = useMemo(() => shownN === LEAVES ? FULL_BUCKETS[shownLevel - 1] : buildBuckets(scene, tree.shape, shownN), [scene, tree.shape, shownLevel, shownN]);
+  const sceneIndex = shownLevel - 1;
+  const scene = getScene(sceneIndex);
+  const tree = TREES[sceneIndex];
+  const buckets = useMemo(() => shownN === LEAVES
+    ? getFullBuckets(sceneIndex, scene, tree.shape)
+    : getGrowingBuckets(scene, tree.shape, shownN), [scene, tree.shape, sceneIndex, shownN]);
 
   useEffect(() => {
+    if (!active) {
+      cancelAnimation(bob);
+      return;
+    }
     bob.value = withRepeat(withTiming(1, { duration: 4600, easing: Easing.inOut(Easing.sin) }), -1, true);
-  }, [bob]);
+    return () => cancelAnimation(bob);
+  }, [active, bob]);
 
   useEffect(() => {
     if (level === shownLevel) return;
@@ -272,6 +378,7 @@ export default function ArbolMistico({ balance, onRefresh }: { balance: number; 
   }, [level, shownLevel, flash]);
 
   useEffect(() => {
+    if (!active) return;
     const target = level === shownLevel ? n : LEAVES;
     let current = growthRef.current;
     if (current === target) return;
@@ -282,7 +389,7 @@ export default function ArbolMistico({ balance, onRefresh }: { balance: number; 
       if (current === target) clearInterval(timer);
     }, 36);
     return () => clearInterval(timer);
-  }, [level, n, shownLevel]);
+  }, [active, level, n, shownLevel]);
 
   const add = useCallback(async (majorAmount: number) => {
     if (busy || !Number.isFinite(majorAmount) || majorAmount <= 0) return;
@@ -357,28 +464,7 @@ export default function ArbolMistico({ balance, onRefresh }: { balance: number; 
 
       <View style={styles.stage}>
         <Svg viewBox="-70 -110 740 820" width="100%" height="100%" style={styles.svg} accessible accessibilityLabel={`${tree.name}, árbol mágico con aura y su mascota Luma`}>
-          <Defs>
-            <RadialGradient id="mAura">
-              <Stop offset="0" stopColor={tree.pal[2]} stopOpacity={0.45} />
-              <Stop offset="0.55" stopColor={tree.pal[1]} stopOpacity={0.25} />
-              <Stop offset="1" stopColor={tree.pal[0]} stopOpacity={0} />
-            </RadialGradient>
-            <RadialGradient id="mLight">
-              <Stop offset="0" stopColor="#fff" stopOpacity={0.9} />
-              <Stop offset="1" stopColor="#8fe9ff" stopOpacity={0} />
-            </RadialGradient>
-            <LinearGradient id="mHill" x1="0" x2="1">
-              <Stop offset="0" stopColor={tree.pal[0]} />
-              <Stop offset="1" stopColor={tree.pal[2]} />
-            </LinearGradient>
-            <LinearGradient id="mAurora" x1="0" y1="0" x2="1" y2="1">
-              <Stop offset="0" stopColor="#75ffd8" stopOpacity={0} />
-              <Stop offset="0.25" stopColor="#75ffd8" stopOpacity={0.2} />
-              <Stop offset="0.5" stopColor="#83baff" stopOpacity={0.24} />
-              <Stop offset="0.76" stopColor="#c879ff" stopOpacity={0.16} />
-              <Stop offset="1" stopColor="#75ffd8" stopOpacity={0} />
-            </LinearGradient>
-          </Defs>
+          <TreeDefinitions palette={tree.pal} />
 
           <AnimatedCircle cx="300" cy="235" fill="url(#mAura)" animatedProps={auraProps} />
           <AnimatedG animatedProps={auroraProps}>
@@ -387,12 +473,7 @@ export default function ArbolMistico({ balance, onRefresh }: { balance: number; 
             <Path d="M326 380C397 279 364 145 485 10C450 146 519 265 468 395C435 296 383 294 326 380Z" fill="url(#mAurora)" opacity={0.64} />
             <Path d="M470 356C529 283 507 184 616 50C582 166 646 267 598 375C566 296 525 289 470 356Z" fill="url(#mAurora)" opacity={0.7} />
           </AnimatedG>
-          <G fill="none" stroke="#fff" strokeOpacity={0.18}>
-            <Circle cx="300" cy="235" r="262" strokeDasharray="3 10" />
-            <Circle cx="300" cy="235" r="285" strokeDasharray="1 16" />
-          </G>
-          {scene.sparks.map((spark, i) => <Circle key={i} cx={spark.cx} cy={spark.cy} r={spark.r} fill={spark.fill} opacity={0.72} />)}
-          <Ellipse cx="300" cy="618" rx="215" ry="38" fill="url(#mHill)" opacity={0.85} />
+          <StaticTreeEnvironment scene={scene} />
           <AnimatedG animatedProps={foliageProps}>
             {buckets.map(bucket => <G key={bucket.color}>
               <Path d={bucket.body} fill={bucket.color} fillOpacity={0.92} />
@@ -400,12 +481,7 @@ export default function ArbolMistico({ balance, onRefresh }: { balance: number; 
               <Path d={bucket.vein} fill="none" stroke="#fff" strokeOpacity={0.5} strokeWidth={1.3} />
             </G>)}
           </AnimatedG>
-          <G fill="#161c4a" stroke="#161c4a" strokeLinecap="round" strokeLinejoin="round">
-            <Path d={scene.trunk} />
-            <G fill="none">
-              {scene.branches.map((branch, i) => <Path key={i} d={branch.d} strokeWidth={branch.width} />)}
-            </G>
-          </G>
+          <StaticTreeTrunk scene={scene} />
 
           <G transform="translate(440,568)">
             <AnimatedG animatedProps={bobProps}>

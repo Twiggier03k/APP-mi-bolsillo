@@ -17,7 +17,9 @@ export default function Statistics() {
   const active = useContext(PagerTabActiveContext);
   const [rows, setRows] = useState<Transaction[]>(getTransactionsCache);
   const [selectedMonth, setSelectedMonth] = useState(() => new Date(new Date().getFullYear(), new Date().getMonth(), 1));
-  useFocusEffect(useCallback(() => { refreshTransactionsCache().then(setRows).catch(() => {}); }, []));
+  const refresh = useCallback(() => { refreshTransactionsCache().then(setRows).catch(() => {}); }, []);
+  useFocusEffect(refresh);
+  useEffect(() => { if (active) refresh(); }, [active, refresh]);
 
   const key = monthKey(selectedMonth);
   const { income, expense, chart, categories } = useMemo(() => {
