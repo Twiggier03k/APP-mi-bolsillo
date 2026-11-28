@@ -1,6 +1,6 @@
 import { MaterialCommunityIcons } from '@expo/vector-icons';
-import { useEffect, useState } from 'react';
-import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { C } from '@/constants/theme';
 import { useAuth, hasLocalAccount } from '@/services/auth-context';
@@ -17,7 +17,13 @@ export default function SignInScreen() {
   const [remember, setRemember] = useState(true);
   const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [slowSignup, setSlowSignup] = useState(false);
+  const slowSignupTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [error, setError] = useState('');
+
+  useEffect(() => () => {
+    if (slowSignupTimer.current !== null) clearTimeout(slowSignupTimer.current);
+  }, []);
 
   useEffect(() => {
     hasLocalAccount().then(exists => {
@@ -33,12 +39,19 @@ export default function SignInScreen() {
     if (mode === 'signup' && password.length < 8) { setError('La contraseña debe tener al menos 8 caracteres.'); return; }
     if (mode === 'login' && !password) { setError('Escribe tu contraseña.'); return; }
     setBusy(true);
+    setSlowSignup(false);
+    slowSignupTimer.current = mode === 'signup' ? setTimeout(() => setSlowSignup(true), 2500) : null;
     try {
       if (mode === 'signup') await createAccount(name, identifier, password, remember);
       else await signIn(identifier, password, remember);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'No se pudo iniciar sesión. Inténtalo de nuevo.');
-    } finally { setBusy(false); }
+    } finally {
+      if (slowSignupTimer.current !== null) clearTimeout(slowSignupTimer.current);
+      slowSignupTimer.current = null;
+      setSlowSignup(false);
+      setBusy(false);
+    }
   };
 
   return <SafeAreaView style={styles.safe} edges={['top', 'bottom']}>
@@ -63,10 +76,11 @@ export default function SignInScreen() {
               <View style={styles.options}><Pressable accessibilityRole="checkbox" accessibilityState={{ checked: remember }} onPress={() => setRemember(value => !value)} style={styles.remember}><View style={[styles.check, remember && styles.checkOn]}>{remember && <MaterialCommunityIcons name="check" size={14} color="#111" />}</View><Text style={styles.rememberText}>Recordarme</Text></Pressable></View>
               {!!error && <View accessibilityRole="alert" style={styles.error}><MaterialCommunityIcons name="alert-circle-outline" size={17} color={C.coral} /><Text style={styles.errorText}>{error}</Text></View>}
               <Pressable accessibilityRole="button" disabled={busy} onPress={submit} style={({ pressed }) => [styles.submit, pressed && !busy && styles.pressed, busy && styles.disabled]}>
-                {busy && <MaterialCommunityIcons name="loading" size={18} color="#111" />}
-                <Text style={styles.submitText}>{busy ? 'Un momento…' : mode === 'login' ? 'Entrar' : 'Crear perfil'}</Text>
+                {busy && <ActivityIndicator size="small" color="#111" />}
+                <Text style={styles.submitText}>{busy ? mode === 'signup' ? 'Creando perfil…' : 'Iniciando sesión…' : mode === 'login' ? 'Entrar' : 'Crear perfil'}</Text>
                 {!busy && <MaterialCommunityIcons name="arrow-right" size={18} color="#111" />}
               </Pressable>
+              {busy && mode === 'signup' && slowSignup && <Text accessibilityLiveRegion="polite" style={styles.waitMessage}>La protección de tu contraseña puede tardar un poco. No cierres esta pantalla.</Text>}
               <Text style={styles.note}>{hasAccount ? 'Perfil local de este dispositivo. Si olvidas la contraseña, no hay recuperación por correo.' : 'Se guarda un solo perfil en este dispositivo. No se crean cuentas en la nube ni se sincronizan los datos.'}</Text>
             </View>
           </View>
@@ -83,5 +97,5 @@ const styles = StyleSheet.create({
   tabs: { flexDirection: 'row', padding: 4, gap: 4, borderRadius: 13, backgroundColor: C.surface, marginBottom: 22 }, tab: { flex: 1, minHeight: 40, borderRadius: 10, alignItems: 'center', justifyContent: 'center' }, tabSelected: { backgroundColor: C.lime }, tabText: { color: C.muted, fontSize: 13, fontWeight: '700' }, tabTextSelected: { color: '#111' },
   heading: { color: C.text, fontSize: 26, lineHeight: 30, fontWeight: '800', letterSpacing: -0.6 }, subtitle: { color: C.muted, fontSize: 13, lineHeight: 19, marginTop: 6, marginBottom: 18 }, field: { gap: 7, marginBottom: 13 }, label: { color: C.muted, fontSize: 12, fontWeight: '600', marginLeft: 2 }, input: { minHeight: 49, borderRadius: 14, borderWidth: 1.5, borderColor: C.border, backgroundColor: C.surface, color: C.text, paddingHorizontal: 14, fontSize: 14 }, passwordBox: { minHeight: 49, flexDirection: 'row', alignItems: 'center', borderRadius: 14, borderWidth: 1.5, borderColor: C.border, backgroundColor: C.surface, paddingHorizontal: 13, gap: 8 }, passwordInput: { flex: 1, color: C.text, fontSize: 14, paddingVertical: 12 },
   options: { flexDirection: 'row', justifyContent: 'flex-end', marginVertical: 5 }, remember: { flexDirection: 'row', alignItems: 'center', gap: 8 }, check: { width: 19, height: 19, borderRadius: 6, borderWidth: 1.5, borderColor: C.muted, alignItems: 'center', justifyContent: 'center' }, checkOn: { borderColor: C.lime, backgroundColor: C.lime }, rememberText: { color: C.muted, fontSize: 12 },
-  error: { flexDirection: 'row', alignItems: 'flex-start', gap: 8, padding: 11, marginTop: 10, borderRadius: 12, borderWidth: 1, borderColor: C.coral, backgroundColor: 'rgba(255,73,73,0.1)' }, errorText: { flex: 1, color: C.coral, fontSize: 12, lineHeight: 17 }, submit: { minHeight: 50, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, marginTop: 17, borderRadius: 14, backgroundColor: C.lime }, submitText: { color: '#111', fontSize: 14, fontWeight: '800' }, disabled: { opacity: 0.7 }, pressed: { transform: [{ scale: 0.98 }], opacity: 0.9 }, note: { color: C.muted, fontSize: 11, lineHeight: 16, textAlign: 'center', marginTop: 14 },
+  error: { flexDirection: 'row', alignItems: 'flex-start', gap: 8, padding: 11, marginTop: 10, borderRadius: 12, borderWidth: 1, borderColor: C.coral, backgroundColor: 'rgba(255,73,73,0.1)' }, errorText: { flex: 1, color: C.coral, fontSize: 12, lineHeight: 17 }, submit: { minHeight: 50, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, marginTop: 17, borderRadius: 14, backgroundColor: C.lime }, submitText: { color: '#111', fontSize: 14, fontWeight: '800' }, waitMessage: { color: C.muted, fontSize: 12, lineHeight: 17, textAlign: 'center', marginTop: 10 }, disabled: { opacity: 0.7 }, pressed: { transform: [{ scale: 0.98 }], opacity: 0.9 }, note: { color: C.muted, fontSize: 11, lineHeight: 16, textAlign: 'center', marginTop: 14 },
 });
