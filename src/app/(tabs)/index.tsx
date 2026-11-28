@@ -6,7 +6,7 @@ import { C } from '@/constants/theme';
 import { Transaction, Budget, getSetting } from '@/database';
 import { getBudgetsCache, getTransactionsCache, refreshBudgetsCache, refreshTransactionsCache } from '@/services/data-cache';
 import { Page, Panel, Title, ui } from '@/components/finance-ui';
-import { InPagerContext, TabPath } from '@/components/pager-context';
+import { InPagerContext, PagerTabActiveContext, TabPath } from '@/components/pager-context';
 import { checkBudgetAlerts } from '@/services/budget-alerts';
 import { useCurrency } from '@/services/currency-context';
 import ArbolMistico from '@/components/arbol-mistico';
@@ -27,6 +27,7 @@ const getServerMonth = () => SERVER_DATE.slice(0, 7);
 export default function HomeScreen() {
   const { formatBase, formatOriginal, currency } = useCurrency();
   const navigateToTab = useContext(InPagerContext);
+  const isActive = useContext(PagerTabActiveContext);
   const [transactions, setTransactions] = useState<Transaction[]>(getTransactionsCache);
   const [budgets, setBudgets] = useState<Budget[]>(getBudgetsCache);
   const [openingBalance, setOpeningBalance] = useState(0);
@@ -113,7 +114,7 @@ export default function HomeScreen() {
           </View>
         </View>
       </View>
-      : <ArbolMistico balance={balance} onRefresh={refresh} />}
+      : <ArbolMistico balance={balance} onRefresh={refresh} active={isActive} />}
 
     <Panel style={styles.summaryPanel}>
       <Pressable style={styles.summaryHeader} onPress={() => openTab('/statistics')}>
