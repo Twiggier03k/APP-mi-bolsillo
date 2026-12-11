@@ -28,21 +28,30 @@ export function Page({ children, scroll = true }: PropsWithChildren<{ scroll?: b
       {scroll
         ? <ScrollView contentContainerStyle={s.content} showsVerticalScrollIndicator={false}>{children}</ScrollView>
         : <View style={[s.content, s.fixedContent]}>{children}</View>}
-      {!inPager && <BottomBar pathname={pathname} />}
+      {!inPager && pathname !== '/explore' && pathname !== '/profile' && <BottomBar pathname={pathname} />}
     </SafeAreaView>
   );
 }
 
 export const AppHeader = memo(function AppHeader() {
   const { account } = useAuth();
+  const pathname = usePathname();
   const [unreadNotifications, setUnreadNotifications] = useState(0);
+  const openHeaderRoute = (destination: '/explore' | '/profile') => {
+    if (pathname === destination) return;
+    if (pathname === '/explore' || pathname === '/profile') {
+      router.replace(destination);
+      return;
+    }
+    router.push(destination);
+  };
   useEffect(() => {
     const refreshCount = () => { getUnreadAppNotificationCount().then(setUnreadNotifications).catch(() => {}); };
     refreshCount();
     return subscribeToAppNotifications(refreshCount);
   }, []);
   return <View style={s.header}>
-    <Pressable accessibilityRole="button" accessibilityLabel="Abrir menú" style={({ pressed }) => [s.round, pressed && s.pressed]} onPress={() => router.push('/explore')}>
+    <Pressable accessibilityRole="button" accessibilityLabel="Abrir menú" style={({ pressed }) => [s.round, pressed && s.pressed]} onPress={() => openHeaderRoute('/explore')}>
       <MaterialCommunityIcons name="menu" size={19} color={C.text} />
     </Pressable>
     <Text style={s.brand}>Mi bolsillo</Text>
@@ -54,7 +63,7 @@ export const AppHeader = memo(function AppHeader() {
       <MaterialCommunityIcons name="bell-outline" size={18} color={C.text} />
       {unreadNotifications > 0 && <View style={s.notificationBadge}><Text style={s.notificationBadgeText}>{unreadNotifications > 9 ? '9+' : unreadNotifications}</Text></View>}
     </Pressable>
-    <Pressable accessibilityRole="button" accessibilityLabel={`Abrir perfil${account ? ` · ${account.name}` : ''}`} onPress={() => router.push('/profile')} style={({ pressed }) => [s.avatar, pressed && s.pressed]}>
+    <Pressable accessibilityRole="button" accessibilityLabel={`Abrir perfil${account ? ` · ${account.name}` : ''}`} onPress={() => openHeaderRoute('/profile')} style={({ pressed }) => [s.avatar, pressed && s.pressed]}>
       {account?.avatarUri ? <Image source={{ uri: account.avatarUri }} style={s.avatarImage} /> : <Text style={s.avatarText}>{account?.name.trim().charAt(0).toUpperCase() || 'M'}</Text>}
     </Pressable>
   </View>;

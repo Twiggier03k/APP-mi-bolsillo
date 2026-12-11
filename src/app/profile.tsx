@@ -2,14 +2,14 @@ import { MaterialCommunityIcons } from '@expo/vector-icons';
 import * as ImagePicker from 'expo-image-picker';
 import { router } from 'expo-router';
 import { useState } from 'react';
-import { Image, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Alert, Image, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Page, Panel, Title, ui } from '@/components/finance-ui';
 import { C } from '@/constants/theme';
 import { useAuth } from '@/services/auth-context';
 import { persistProfileImage } from '@/services/profile-image';
 
 export default function ProfileScreen() {
-  const { account, updateProfile } = useAuth();
+  const { account, updateProfile, signOut } = useAuth();
   const [name, setName] = useState(account?.name ?? '');
   const [avatarUri, setAvatarUri] = useState(account?.avatarUri ?? null);
   const [busy, setBusy] = useState(false);
@@ -50,6 +50,11 @@ export default function ProfileScreen() {
       setBusy(false);
     }
   };
+
+  const confirmSignOut = () => Alert.alert('Cerrar sesión', '¿Realmente deseas cerrar sesión?', [
+    { text: 'Cancelar', style: 'cancel' },
+    { text: 'Cerrar sesión', style: 'destructive', onPress: () => { void signOut(); } },
+  ]);
 
   return <Page>
     <Title right={<Pressable accessibilityRole="button" accessibilityLabel="Volver" onPress={() => router.back()} style={styles.back}><MaterialCommunityIcons name="arrow-left" size={20} color={C.text} /></Pressable>}>Mi perfil</Title>
@@ -95,6 +100,10 @@ export default function ProfileScreen() {
       <MaterialCommunityIcons name="content-save-outline" size={19} color="#11160D" />
       <Text style={ui.buttonText}>{busy ? 'Guardando…' : 'Guardar cambios'}</Text>
     </Pressable>
+    <Pressable accessibilityRole="button" onPress={confirmSignOut} style={({ pressed }) => [styles.signOut, pressed && styles.pressed]}>
+      <MaterialCommunityIcons name="logout" size={18} color={C.coral} />
+      <Text style={styles.signOutText}>Cerrar sesión</Text>
+    </Pressable>
   </Page>;
 }
 
@@ -122,5 +131,7 @@ const styles = StyleSheet.create({
   helper: { color: C.muted, fontSize: 11, lineHeight: 16 },
   error: { color: C.coral, fontSize: 13, lineHeight: 18 },
   saveButton: { marginTop: 3 },
+  signOut: { minHeight: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, borderRadius: 14, borderWidth: 1, borderColor: 'rgba(255,73,73,0.35)', backgroundColor: 'rgba(255,73,73,0.08)' },
+  signOutText: { color: C.coral, fontSize: 13, fontWeight: '700' },
   pressed: { opacity: 0.75 },
 });

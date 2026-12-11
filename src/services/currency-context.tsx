@@ -45,6 +45,23 @@ function getFractionDigits(code: string) {
   }
   return digits;
 }
+// Hermes ships Intl.NumberFormat.prototype.formatToParts on Android only
+// (facebook/hermes doc/IntlAPIs.md), and calling it on iOS throws
+// "undefined is not a function". The symbol is derived from format(), which
+// both platforms implement, and cached because it is read once per option row.
+const currencySymbols = new Map<string, string>();
+export function currencySymbol(code: string): string {
+  let symbol = currencySymbols.get(code);
+  if (symbol === undefined) {
+    try {
+      symbol = getCurrencyFormatter(code).format(0).replace(/[\d\s.,-]/g, '') || code;
+    } catch {
+      symbol = code;
+    }
+    currencySymbols.set(code, symbol);
+  }
+  return symbol;
+}
 const rateUrl = `https://api.frankfurter.dev/v2/rates?base=MXN&quotes=${CURRENCIES.filter(item => item.code !== 'MXN').map(item => item.code).join(',')}`;
 
 export function CurrencyProvider({ children }: PropsWithChildren) {

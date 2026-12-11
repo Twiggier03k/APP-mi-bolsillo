@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { C } from '@/constants/theme';
-import { CURRENCIES, CurrencyCode, useCurrency } from '@/services/currency-context';
+import { CURRENCIES, CurrencyCode, currencySymbol, useCurrency } from '@/services/currency-context';
 import { useAuth } from '@/services/auth-context';
 import { setSetting } from '@/database';
 
@@ -56,7 +56,7 @@ export default function OnboardingScreen() {
                   const available = item.code === 'MXN' || !!rates[item.code];
                   const selected = item.code === selectedCurrency;
                   return <Pressable key={item.code} disabled={!available} accessibilityRole="radio" accessibilityState={{ checked: selected, disabled: !available }} onPress={() => setSelectedCurrency(item.code)} style={[styles.option, selected && styles.optionSelected, !available && styles.optionDisabled]}>
-                    <Text style={[styles.symbol, selected && styles.optionTextSelected]}>{new Intl.NumberFormat('es-MX', { style: 'currency', currency: item.code }).formatToParts(0).find(part => part.type === 'currency')?.value ?? '$'}</Text>
+                    <Text style={[styles.symbol, selected && styles.optionTextSelected]}>{currencySymbol(item.code)}</Text>
                     <View style={styles.optionCopy}><Text style={[styles.code, selected && styles.optionTextSelected]}>{item.code}</Text><Text numberOfLines={1} style={[styles.currencyName, selected && styles.optionTextSelected]}>{item.name}</Text></View>
                     {selected && <MaterialCommunityIcons name="check-circle" size={18} color="#111" />}
                   </Pressable>;
@@ -66,7 +66,7 @@ export default function OnboardingScreen() {
               <Text style={styles.heading}>¿Con cuánto empiezas?</Text>
               <Text style={styles.subtitle}>El saldo inicial se sumará al balance, pero no aparecerá como ingreso en tus estadísticas.</Text>
               <Text style={styles.label}>Saldo inicial · {selectedCurrency}</Text>
-              <View style={styles.balanceBox}><Text style={styles.currencyMark}>{new Intl.NumberFormat('es-MX', { style: 'currency', currency: selectedCurrency }).formatToParts(0).find(part => part.type === 'currency')?.value ?? '$'}</Text><TextInput value={startingBalance} onChangeText={setStartingBalance} keyboardType="decimal-pad" placeholder="0.00" placeholderTextColor={C.muted} accessibilityLabel={`Saldo inicial en ${selectedCurrency}`} style={styles.amountInput} /></View>
+              <View style={styles.balanceBox}><Text style={styles.currencyMark}>{currencySymbol(selectedCurrency)}</Text><TextInput value={startingBalance} onChangeText={setStartingBalance} keyboardType="decimal-pad" placeholder="0.00" placeholderTextColor={C.muted} accessibilityLabel={`Saldo inicial en ${selectedCurrency}`} style={styles.amountInput} /></View>
               <Text style={styles.localNote}><MaterialCommunityIcons name="database-lock-outline" size={15} color={C.muted} /> Tus datos financieros se guardan localmente en este dispositivo.</Text>
             </>}
             {!!error && <Text accessibilityRole="alert" style={styles.error}>{error}</Text>}
