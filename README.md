@@ -4,8 +4,6 @@ Aplicación móvil de finanzas personales que funciona **completamente en el dis
 
 Permite registrar ingresos y gastos, controlar presupuestos mensuales por categoría, automatizar movimientos recurrentes y consultar estadísticas de los últimos seis meses. Los datos se guardan en SQLite local y el perfil de acceso se protege con SecureStore.
 
-Documentación funcional detallada, orientada al usuario final: [README2.md](./README2.md).
-
 **Código fuente:** [github.com/Twiggier03k/APP-mi-bolsillo](https://github.com/Twiggier03k/APP-mi-bolsillo)
 
 ## Stack
@@ -30,10 +28,19 @@ Documentación funcional detallada, orientada al usuario final: [README2.md](./R
 - Asistente de configuración inicial en dos pasos: moneda preferida y saldo inicial opcional (el saldo inicial suma al balance pero no se registra como ingreso).
 - El perfil no es recuperable en otro dispositivo.
 
+### Inicio
+
+- Saldo actual visible u oculto con un toque, sumando saldo inicial, ingresos y gastos.
+- Ingresos y gastos del mes en curso, y gasto del día, la semana o el mes.
+- Acceso rápido para registrar un ingreso o un gasto.
+- Los cuatro movimientos más recientes y hasta dos presupuestos del mes.
+- Accesos directos al historial, las estadísticas y los presupuestos.
+
 ### Movimientos
 
 - Registro de ingresos y gastos con monto, categoría, fecha, moneda y nota opcional de hasta 100 caracteres.
-- Categorías predeterminadas de gasto e ingreso, más categorías personalizadas creadas por el usuario.
+- Categorías predeterminadas de gasto: Comida, Transporte, Salud, Ocio, Hogar, Educación, Mascotas, Ropa, Suscripciones, Servicios, Deudas y Otros. De ingreso: Salario, Freelance, Ventas, Regalos y Otros.
+- Categorías personalizadas creadas por el usuario. Al quitar una de las opciones, los movimientos existentes conservan el nombre guardado.
 - Edición, filtros por tipo y por mes, y búsqueda por descripción, categoría, fecha o monto.
 - Papelera con borrado lógico: mover con confirmación y deshacer al instante, restaurar o eliminar definitivamente.
 - Selector de fecha con calendario visual.
@@ -43,13 +50,14 @@ Documentación funcional detallada, orientada al usuario final: [README2.md](./R
 - Reglas mensuales de ingreso o gasto, como salario, renta o suscripciones.
 - Los movimientos pendientes se generan al abrir o actualizar la lista de movimientos.
 - Nunca se crea más de un movimiento por mes y regla; en meses más cortos se usa el último día disponible.
+- Detener una regla no elimina los movimientos que ya se generaron.
 
 ### Presupuestos
 
-- Presupuesto mensual por categoría, con formato de periodo `AAAA-MM`.
+- Un presupuesto por categoría y mes, con formato de periodo `AAAA-MM`.
 - Avance del gasto por categoría, monto restante y estado de límite excedido.
-- Avisos locales al llegar al 80 % del límite y al excederse.
-- Resumen animado del mes: verde dentro del límite, amarillo sin límites definidos, rojo al exceder.
+- Avisos locales al llegar al 80 % del límite y al excederse. Si un movimiento supera ambos niveles a la vez, se muestra solo el aviso de límite excedido.
+- Resumen animado del mes: verde dentro del límite, amarillo sin límites definidos, rojo al exceder. La barra pasa gradualmente de verde a amarillo y rojo según el avance.
 
 ### Estadísticas
 
@@ -68,6 +76,10 @@ Documentación funcional detallada, orientada al usuario final: [README2.md](./R
 
 - Bandeja de notificaciones internas dentro de la app.
 - Alertas locales de presupuesto en Android e iOS, con permiso solicitado en el primer umbral.
+
+### Menú
+
+Accesos a Finanzas (inicio), Movimientos, Movimientos recurrentes, Categorías, Papelera, Moneda preferida, Presupuestos y Estadísticas. La navegación se adapta a móvil y web.
 
 ## Estructura del proyecto
 
